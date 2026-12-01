@@ -304,12 +304,13 @@ def find_proposal(run, blocks, item, after_t, card, started, now):
                   f"block in ask.md (or a card in cards.json) when it is put to the owner" + (f" ({'; '.join(tried)})" if tried else ""))
 
 
-def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=None, refs=None, now=None):
+def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=None, refs=None, now=None, info=None):
     """(ok, why) for one ok_quote.
 
     item: the id of the proposed item (scope item, constraint, facts row) whose proposal is read from ask.md or
     cards.json; after: its proposed_at. refs: what the OK must name (urls, links, the budget) instead of a proposal;
-    after: the time it must come after (published_at, or the run start)."""
+    after: the time it must come after (published_at, or the run start). info: a dict that, on a pass, gets what
+    matched ({kind: 'answer', answer} or {kind: 'block', block, unit})."""
     q = norm(quote)
     if not q:
         return False, "no ok_quote"
@@ -373,6 +374,8 @@ def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=No
         if a["at"] < after_t:
             seen.append(f"{a['label']} (at {a['at'].isoformat()}, before {after_t.isoformat()})")
             continue
+        if info is not None:
+            info.update(kind="answer", answer=a)
         return True, f"matches {a['label']} (owner answer at {a['at'].isoformat()}, after {after_t.isoformat()})"
     for b in owner_blocks:
         if refs:
@@ -414,11 +417,73 @@ def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=No
         if b["at"] < after_t:
             seen.append(f"{hit} (at {b['at'].isoformat()}, before {after_t.isoformat()})")
             continue
+        if info is not None:
+            info.update(kind="block", block=b, unit=text if refs else None)
         return True, f"matches {hit} (owner {b['kind']} at {b['at'].isoformat()}, after {after_t.isoformat()})"
     if seen:
         return False, f"ok_quote matches owner words that cannot approve this: {'; '.join(seen)}"
     return False, (f"ok_quote is not the owner's words: no owner block of {ask_p.name} and no answer in {ans_p.name} "
                    f"matches \"{str(quote)[:80]}\" (the original ask, readings and stakeholder lines never count)")
+
+
+# an OK to share must say to share it: "looks good" alone approves the work, not sending it to other people
+SHARE_VERB = re.compile(r"(?<![\w'])(?:shar(?:e|es|ed|ing)|sen(?:d|ds|t|ding)|post(?:s|ed|ing)?|ship(?:s|ped|ping)?|"
+                        r"go[\s-]+ahead|good to go)(?![\w'])", re.I)
+
+
+def share_check(quote, run_dir, after, refs, ask=None, answers=None, now=None):
+    """(ok, why) for an OK to share a copy with people other than the owner (G14). On top of check(quote, refs=...):
+      - the whole owner block that holds the quote has no negation ("wait", "stop", "not yet", "do not ..."), nor
+        does the whole answer;
+      - a quote from an ask.md block says to share it (share, send, post, ship, go ahead); an answer passes only as
+        the answer to a card made for that share (check() already requires the card to name the copy);
+      - no LATER owner block or answer that names the same copy holds a negation: the newest owner word on that
+        copy decides (quote the newer OK when the owner said yes again)."""
+    info = {}
+    ok, why = check(quote, run_dir, ask=ask, answers=answers, after=after, refs=refs, now=now, info=info)
+    if not ok:
+        return ok, why
+    run = Path(run_dir).expanduser()
+    ask_p = Path(ask).expanduser() if ask else run / "ask.md"
+    ans_p = Path(answers).expanduser() if answers else run / "answers.json"
+    _original, blocks = ask_blocks(ask_p)
+    if info["kind"] == "block":
+        b = info["block"]
+        neg = next((l for _lab, l in b["lines"] if NEGATION_SHARE.search(norm(l))), None)
+        if neg is not None:
+            return False, (f"{b['label']}: the owner block that holds the quote also says {neg.strip()[:80]!r} (a negation, wait, stop "
+                           f"or not yet): the owner did not clearly OK the share. Put a decision card for the share and quote the answer")
+        if not SHARE_VERB.search(str(info.get("unit") or "")):
+            return False, (f"{b['label']}: the quoted words approve the work but do not say to share it (no share, send, post, ship "
+                           f"or go ahead): \"looks good\" is not an OK to share. Put a decision card for the share and quote the answer")
+        t0, idx0 = b["at"], b["idx"]
+    else:
+        a = info["answer"]
+        if NEGATION_SHARE.search(norm(a["text"])):
+            return False, f"{a['label']}: the owner's answer holds a negation, wait, stop or not yet: it is not an OK to share"
+        t0, idx0 = a["at"], None
+    cs = cards(run)
+    for b in blocks:
+        if not is_owner(b["who"]) or b["kind"] in NOT_WORDS:
+            continue
+        later = (idx0 is not None and b["idx"] > idx0) or (b["at"] is not None and t0 is not None and b["at"] > t0)
+        if not later:
+            continue
+        names = _has_ref(b["ref"], refs) or any(_has_ref(l, refs) for _x, l in b["lines"])
+        neg = next((l for _x, l in b["lines"] if NEGATION_SHARE.search(norm(l))), None)
+        if names and neg is not None:
+            return False, (f"{b['label']}: a later owner block on {_refs_text(refs)} says {neg.strip()[:80]!r}; the newest owner word "
+                           f"on that copy decides, and it is not a yes")
+    for a in _answers(ans_p):
+        if info["kind"] == "answer" and a["label"] == info["answer"]["label"]:
+            continue
+        if a["at"] is None or t0 is None or a["at"] <= t0:
+            continue
+        c = cs.get(a["card"]) or {}
+        if (_has_ref(json.dumps(c), refs) or _has_ref(a["text"], refs)) and NEGATION_SHARE.search(norm(a["text"])):
+            return False, (f"{a['label']}: a later owner answer on {_refs_text(refs)} says {a['text'][:80]!r}; the newest owner word "
+                           f"on that copy decides, and it is not a yes")
+    return True, why
 
 
 def _refs_text(refs):

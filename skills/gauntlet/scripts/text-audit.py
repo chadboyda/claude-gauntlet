@@ -2,6 +2,7 @@
 """Deterministic text checks for gauntlet gates (stdlib only).
 
 Usage:
+  text-audit.py --self-test                       run the built-in checks
   text-audit.py words FILE...                     visible words per file (G5 word budgets)
   text-audit.py headings BEFORE AFTER             heading and list-item counts; missing headings (G10).
                                                   Exit 2 when neither file yields a heading (use .html or
@@ -332,6 +333,11 @@ def _date_groups(text):
     return groups
 
 
+def _date_name(group):
+    """A readable spelling of one date ("feb 2") from its set of spellings."""
+    return min(group, key=lambda x: (not re.fullmatch(r"[a-z]{3} \d+", x), len(x)))
+
+
 def _value_date_groups(r):
     """The calendar dates of a row's own value (its claim only when the value holds none), one set of spellings each."""
     return _date_groups(r.get("value")) or _date_groups(r.get("claim"))
@@ -363,8 +369,8 @@ def _owner_backed(r, run, dates=None):
         held = {v for g in _date_groups(c) for v in g}
         missing = [g for g in groups if not g & held]
         if missing:
-            tried.append(f"its {k} does not hold every date of the value {r.get('value')!r} (missing: "
-                         f"{', '.join(sorted(min(g, key=lambda x: (not re.fullmatch(r'[a-z]{3} \d+', x), len(x))) for g in missing))})")
+            names = ", ".join(sorted(_date_name(g) for g in missing))
+            tried.append(f"its {k} does not hold every date of the value {r.get('value')!r} (missing: {names})")
             continue
         hit = next((label for label, t in texts if t and q in t), None)
         if hit:
@@ -1227,11 +1233,74 @@ def _opts(rest, names):
     return files, o
 
 
+def _self_test():
+    """Blocker 1 (#110 follow-up): a row value with a date the owner's quote does not hold never counts; intake
+    backups re-check by sha256 only (a later file time does not void them, a content change does)."""
+    import contextlib
+    import io
+    import os
+    import tempfile
+    bad = 0
+
+    def quiet(fn, *a):
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = fn(*a)
+        return rc, buf.getvalue()
+
+    def expect(name, cond, detail=""):
+        nonlocal bad
+        if not cond:
+            bad += 1
+            print(f"FAIL {name}: {detail[-400:]}")
+
+    r = Path(tempfile.mkdtemp())
+    facts, page = r / "facts.json", r / "page.html"
+    page.write_text("<p>Webinar Jan 15.</p>")
+    old = 1_700_000_000   # 2023: well before the run started
+    os.utime(page, (old, old))
+    (r / ".started").write_text("")
+    (r / "ask.md").write_text("Redo the partner page. Launch is Dec 8.\n")
+    facts.write_text("[]")
+    rc, out = quiet(cmd_snapshot, [str(page)], str(r / "backup"), str(facts))
+    expect("snapshot before intake", rc == 0, out)
+    rc, out = quiet(cmd_facts_baseline, str(facts))
+    expect("first facts-baseline", rc == 0 and "intake manifest: 1 trusted" in out, out)
+    # a later file time on the backup does not void it (sha256 pins the content)
+    bk = Path(_intake_entries(str(facts))[0]["backup"])
+    os.utime(bk, None)
+    kept = _dates_in(intake_backups(str(facts), quiet=True))
+    expect("intake backup survives a newer mtime", any("jan 15" in vs for vs in kept), str(kept))
+    # blocker 1: "Dec 8 to Feb 2" quoting "Launch is Dec 8" never counts; "Dec 8" alone does
+    rows = json.loads(facts.read_text())
+    os.chmod(facts, 0o644)
+    facts.write_text(json.dumps(rows + [
+        {"id": "d2", "value": "Dec 8 to Feb 2", "set_by": "owner", "source": "Launch is Dec 8"},
+        {"id": "d3", "value": "Dec 8", "set_by": "owner", "source": "Launch is Dec 8"}]))
+    ok, why = _owner_backed({"value": "Dec 8 to Feb 2", "source": "Launch is Dec 8"}, r)
+    expect("owner_backed refuses a value date the quote lacks", not ok and "feb 2" in why, why)
+    ok, why = _owner_backed({"value": "Dec 8", "source": "Launch is Dec 8"}, r)
+    expect("owner_backed keeps a value date the quote holds", ok, why)
+    deliver = r / "out.html"
+    deliver.write_text("<p>Launch Dec 8. Phase 2 ships Feb 2. Webinar Jan 15.</p>")
+    rc, out = quiet(cmd_dates, [str(deliver)], str(facts))
+    expect("dates flags Feb 2 only", rc == 1 and "unsourced date 'Feb 2'" in out and "'Dec 8'" not in out and "'Jan 15'" not in out, out)
+    rc, out = quiet(cmd_facts_baseline, str(facts))
+    expect("facts-baseline refuses d2, adds d3", rc == 1 and "NOT ADDED: row d2" in out and "NOT ADDED: row d3" not in out, out)
+    # a backup whose content changed after intake no longer counts
+    os.chmod(bk, 0o644)
+    bk.write_text("<p>Webinar Mar 3.</p>")
+    expect("changed intake backup refused", not intake_backups(str(facts), quiet=True))
+    print("text-audit self-test: ok" if not bad else f"text-audit self-test: {bad} failure(s)")
+    return 1 if bad else 0
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in {"-h", "--help"}:
         print(__doc__)
         return 0
     cmd, rest = argv[1], argv[2:]
+    if cmd == "--self-test":
+        return _self_test()
     if cmd == "words" and rest:
         return cmd_words(rest)
     if cmd == "headings" and len(rest) == 2:
