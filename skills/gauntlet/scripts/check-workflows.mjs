@@ -1,0 +1,134 @@
+#!/usr/bin/env node
+// Validate gauntlet Workflow templates.
+// Usage: node check-workflows.mjs [workflows-dir]
+//
+// Checks, per template:
+//  1. The file starts with `export const meta = {` and meta is a PURE literal (no identifiers,
+//     calls, spreads or template interpolation), with name, description and phases.
+//  2. The script is plain JavaScript (no TypeScript): `node --check` on the file as written, and
+//     `node --check` on a copy wrapped the way the Workflow runtime runs it (body inside an async
+//     function, so top-level `await` and the final `return` are legal). If a Node version rejects
+//     the bare file only for its top-level `return`, that is reported as a note, not a failure.
+//  3. No Date.now(), Math.random() or argless new Date() (they break resume).
+//  4. Every phase('X') call and every `phase: 'X'` agent option names a meta.phases title.
+//  5. The shared core block is byte-identical across all templates.
+//  6. Every helper the templates call as ${TOOLS}/<name> exists in this scripts dir.
+//  7. F33: `snapshot ... --facts` appears only inside intake() (after intake it is refused, and only the intake
+//     manifest counts as the owner's page); intake returns and the facts check re-checks the intake manifest
+//     fingerprint and the run start (--expect-manifest-rows, --expect-manifest-sha, --expect-started).
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const dir = process.argv[2] || join(here, '..', 'workflows')
+const files = readdirSync(dir).filter(f => f.endsWith('.js')).sort()
+const CORE_BEGIN = '// ---- gauntlet core v2 BEGIN'
+const CORE_END = '// ---- gauntlet core v2 END ----'
+let failed = 0
+const cores = {}
+const tmp = mkdtempSync(join(tmpdir(), 'gauntlet-check-'))
+
+function extractLiteral(src, start) {
+  // start points at the opening brace; walk to its matching brace, skipping strings and comments
+  let depth = 0, i = start, q = null
+  for (; i < src.length; i++) {
+    const c = src[i]
+    if (q) {
+      if (c === '\\') { i++; continue }
+      if (c === q) q = null
+      continue
+    }
+    if (c === '"' || c === "'" || c === '`') { q = c; continue }
+    if (c === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); continue }
+    if (c === '{') depth++
+    if (c === '}') { depth--; if (depth === 0) return src.slice(start, i + 1) }
+  }
+  throw new Error('unbalanced meta literal')
+}
+
+for (const f of files) {
+  const path = join(dir, f)
+  const src = readFileSync(path, 'utf8')
+  const errs = []
+  const head = 'export const meta = {'
+  if (!src.startsWith(head)) errs.push('must start with `export const meta = {`')
+  let meta = null
+  try {
+    const lit = extractLiteral(src, src.indexOf('{'))
+    if (lit.includes('`') || lit.includes('${')) errs.push('meta uses a template literal')
+    meta = Function('"use strict"; return (' + lit + ')')()
+    if (!meta.name || !meta.description) errs.push('meta needs name and description')
+    if (!Array.isArray(meta.phases) || !meta.phases.length) errs.push('meta needs phases')
+  } catch (e) {
+    errs.push(`meta is not a pure literal: ${e.message}`)
+  }
+
+  try {
+    execFileSync(process.execPath, ['--check', path], { stdio: 'pipe' })
+  } catch (e) {
+    const msg = String(e.stderr || e.message)
+    if (/Illegal return/.test(msg)) console.log(`note ${f}: bare node --check rejects the top-level return (the runtime allows it)`)
+    else errs.push(`bare node --check failed:\n${msg.trim()}`)
+  }
+
+  const body = src.replace(/^export const meta =/, 'const meta =')
+  const wrapped = `(async function workflow(args, agent, parallel, pipeline, phase, log, budget, workflow) {\n${body}\n})\n`
+  const wf = join(tmp, f.replace(/\.js$/, '.cjs'))
+  writeFileSync(wf, wrapped)
+  try {
+    execFileSync(process.execPath, ['--check', wf], { stdio: 'pipe' })
+  } catch (e) {
+    errs.push(`wrapped node --check failed:\n${String(e.stderr || e.message).trim()}`)
+  }
+
+  for (const bad of [/Date\.now\s*\(/, /Math\.random\s*\(/, /new Date\s*\(\s*\)/]) {
+    if (bad.test(body)) errs.push(`uses ${bad.source} (breaks resume)`)
+  }
+
+  if (meta && Array.isArray(meta.phases)) {
+    const titles = new Set(meta.phases.map(p => p.title))
+    const used = new Set()
+    for (const m of body.matchAll(/\bphase\(\s*'([^']+)'\s*\)/g)) used.add(m[1])
+    for (const m of body.matchAll(/\bphase:\s*'([^']+)'/g)) used.add(m[1])
+    for (const t of used) if (!titles.has(t)) errs.push(`phase "${t}" is used but missing from meta.phases`)
+    for (const t of titles) if (!used.has(t)) errs.push(`meta phase "${t}" is never used`)
+  }
+
+  for (const m of body.matchAll(/\$\{TOOLS\}\/([A-Za-z0-9_.-]+\.(?:py|mjs|js))/g)) {
+    if (!existsSync(join(here, m[1]))) errs.push(`references missing helper ${m[1]}`)
+  }
+
+  // 7. snapshot --facts only at intake; the intake anchors are returned and re-checked
+  const ib = body.indexOf('async function intake()')
+  const ie = ib < 0 ? -1 : body.indexOf('\nasync function ', ib + 1)
+  for (const m of body.matchAll(/text-audit\.py snapshot[^;\n()]*?--facts \$\{RUN\}\/facts\.json/g)) {
+    const inIntake = ib >= 0 && m.index > ib && (ie < 0 || m.index < ie)
+    if (!inIntake) errs.push(`snapshot --facts outside intake() at line ${body.slice(0, m.index).split('\n').length} (refused after the baseline; drop --facts)`)
+  }
+  for (const k of ['intake_manifest_rows', 'intake_manifest_sha256', 'started_at']) {
+    if (!new RegExp(`required: \\[[^\\]]*'restatement'[^\\]]*'${k}'`).test(body)) errs.push(`INTAKE schema does not require ${k}`)
+  }
+  for (const flag of ['--expect-manifest-rows', '--expect-manifest-sha', '--expect-started']) {
+    if (!body.includes(`facts-guard \${RUN}/facts.json`) || !body.includes(flag)) errs.push(`the facts check does not pass ${flag} to facts-guard`)
+  }
+
+  const b = src.indexOf(CORE_BEGIN), e = src.indexOf(CORE_END)
+  if (b < 0 || e < 0) errs.push('core block markers missing')
+  else cores[f] = src.slice(b, e + CORE_END.length)
+
+  if (errs.length) { failed++; console.log(`FAIL ${f}\n  - ${errs.join('\n  - ')}`) }
+  else console.log(`ok   ${f}  (${meta.name}, ${meta.phases.length} phases)`)
+}
+
+const coreNames = Object.keys(cores)
+if (coreNames.length > 1) {
+  const ref = cores[coreNames[0]]
+  const drift = coreNames.filter(n => cores[n] !== ref)
+  if (drift.length) { failed++; console.log(`FAIL core block differs from ${coreNames[0]} in: ${drift.join(', ')}`) }
+  else console.log(`ok   core block identical in ${coreNames.length} templates`)
+}
+rmSync(tmp, { recursive: true, force: true })
+process.exit(failed ? 1 : 0)
