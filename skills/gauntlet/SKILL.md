@@ -1,0 +1,266 @@
+---
+name: gauntlet
+description: This skill should be used when the user asks to "run the gauntlet", "run the full gauntlet", "full gauntlet", "full skill + process gauntlet", "ultracode gauntlet", "/gauntlet", "gauntlet this", "give it the full treatment", "use all the standard skills", "judge it, fix it and ship it", or wants a design, copy, build, research, dashboard or art task done to the highest bar with real context, divergent options, a judge panel, adversarial review, a bounded fix and re-gate loop, real-use verification and a reviewable package.
+version: 0.1.0
+---
+
+# Gauntlet
+
+The gauntlet is one spine for doing work at the owner's bar: lock the intent, ground the work in the real thing, explore options, judge them against the owner's own words, fix and re-gate until the bar is met or the remaining blockers are listed, verify in real use, and deliver something the owner can review in one look.
+
+Three lessons drive every rule here:
+- First-look accepts come from **real context** (real pages, data, brand) plus the **owner's own words used as hard constraints**. Structure alone does not get there.
+- Most failures are **intent, premise and scope misses** that a check existed for but did not carry the original ask, or **findings that were found and then ignored**.
+- Adversarial review pays off for correctness, security, money and numbers. For taste it only works when the judge holds the owner's words, the real page and the original ask.
+
+## 1. Load the configuration first
+
+Resolve these before anything else. Later sources override earlier ones; the ask overrides all of them.
+
+1. Plugin defaults: this skill and `references/`.
+2. Owner profile: `${GAUNTLET_PROFILE:-~/.config/gauntlet/profile.md}`. Read it in full. It maps skill roles to installed skills, and names the voice source, image models, review tools, deploy steps, delivery surfaces, bans, rubric, calibration set, permissions, caps and people.
+3. Project overlay, if present: `.claude/gauntlet.md` in the repo or workspace root.
+4. The project's `CLAUDE.md` files and the memory directory (decisions ledger, standing rules).
+
+If no profile exists, say so in one line, run with plugin defaults, and offer to create one from `${CLAUDE_PLUGIN_ROOT}/profile.example.md`. Never invent owner preferences; a missing key means "ask once or use the neutral default".
+
+## 2. Non-negotiables
+
+- Save the verbatim ask before any agent starts; every judge and fixer reads it every round.
+- Every named skill runs through the Skill tool and leaves skill-specific proof in `skills.json`. Running a skill is not passing its gate. In the templates this is mechanical: each step declares the skill roles it must run, its typed `skills_invoked` entries go into the run's skill log (written verbatim to `skills.json`), a missing role or missing proof reruns the step once, and a gap that survives the rerun makes the run `BLOCKED`. Never write `skills.json` entries by hand.
+- Build and judge in real context: the real page DOM, real components, real data, real output.
+- Findings use a typed severity enum. No regex on free text. Every finding ends fixed, refuted with evidence, or deferred to the owner; "clean" requires fixed + refuted + deferred = found.
+- The fix loop lives inside the run's script, with caps, plateau detection and exit states `PASS`, `PASS_WITH_RESIDUALS`, `BLOCKED`. Never hand back a bare "failed".
+- No silent scope cuts, no deleted owner-set facts, no added enforcement, hedging or new rules without asking.
+- Nothing reaches the owner before its gate passes, except a labeled PREVIEW of gated pieces.
+- Deliverables are never a `.md` path or a folder: use the delivery surfaces in the profile (review page, artifact, decision pack, team doc).
+- Done means live and verified in real use for anything that ships.
+
+## 3. S0 intake (the orchestrator does this itself, before any agent)
+
+0. Stop stale runs first. List running workflows and agents for this ask or surface (the task list, agent list and workflow runs), stop every one from an earlier version or a rejected direction, and confirm nothing stale still writes to the worktree or run folder. One gauntlet per worktree.
+1. Create the run folder `<paths.runs_root>/<YYYY-MM-DD>-<slug>/` (never `/tmp`) and create `<run>/.started` in it right away (`touch <run>/.started`; never touch, recreate or delete it later: every owner-OK, backup and skill-proof check dates itself against it, and inline runs need it as much as the templates). Save the verbatim ask to `ask.md`, then append every later message as its own block headed `## <kind> | <who> | <ISO time with offset> | <link>`, where `<who>` is `owner`, `stakeholder (<name>)` or `orchestrator` (append-only). Only owner blocks and `answers.json` count as an owner OK, and only when given after the item they approve was proposed (`scripts/owner_quote.py`); the original ask, your readings and stakeholder lines never do. When you put a cut or change to the owner, append `## proposal | orchestrator | <ISO time now> | <item id>` with the proposal and set the item's `proposed_at` to that time (or make a decision card: `cards.json` gets `{id, question, items, url?, created_at}`). The script reads the proposal itself: a `proposed_at` with no proposal block, one before `.started`, an owner line above the proposal in `ask.md`, or an owner block dated before `.started` or in the future never passes. An OK to share must name what it approves and be a yes: quote a whole line or sentence of an owner block that names the owner copy's `url` or `link` (or whose block header link does), with no negation in it ("<url> is not ready, do not ship it" fails whole, and its fragment "do not ship it" fails too), or the whole answer to a card made for that share.
+   If the work redoes an existing page or file, back it up now, before any agent starts: `python3 ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/text-audit.py snapshot <files> --out <run>/backup --facts <run>/facts.json` (add `--base <base branch>` for files in a git repo; never pass a `--run` other than the folder holding `facts.json`, which snapshot refuses). Then run `text-audit.py facts-baseline <run>/facts.json` (the templates' intake does it; inline runs do it here) and keep the `baseline_rows`, `baseline_sha256`, `intake_manifest_rows`, `intake_manifest_sha256` and `started_at` lines it prints, outside the run folder (in your own notes or the workflow's memory). Its first call copies the trusted backups into `<run>/facts.intake-manifest.json`: from then on only those backups count as the owner's dates, `snapshot --facts` is refused (file times and git refs can be set by the run: `touch -t` on a page, `rm` and `touch .started`, a commit then `--base HEAD`), and `dates`, `kept-dates` and `lint` re-check each intake backup every time. Before delivery, run `text-audit.py facts-guard <run>/facts.json --expect-rows N --expect-sha SHA --expect-manifest-rows M --expect-manifest-sha MSHA --expect-started ISO` with the kept values: it fails when the baseline, the intake manifest or the run start changed. Never add a date row to `facts.json` by hand: a row added after the intake baseline counts only when its quote is part of the owner's own words and holds the row's value date (a source that pads an owner line with more text never passes).
+2. Restate the ask in two lines or fewer: object · the decision or outcome it serves · audience · surface(s) · goal in the owner's words · stop point · deadline.
+3. Apply the ambiguity rule. Ask one line now only when two readings would build different things, or the source material implies a different object than the literal words. Otherwise proceed and log the reading in `ask.md` as a `## reading | orchestrator | <time>` block (it is never an owner OK).
+4. Extract `constraints[]` into `constraints.json`: format instructions, references to copy exactly, stop points, limits ("don't ship", "don't move"), things to keep, things forbidden. Each item carries its verbatim quote.
+5. Classify track(s), size and risk class (section 4).
+6. Tell the owner, in six lines or fewer: the restated ask, tracks and size, the steps with the skill each runs, the stop point, and what they will see and when. If the ask came from someone else's thread, acknowledge the requester the way the profile says.
+7. Register the run as a tracked task with a `done_when` in the tracker the profile names. If the ask has a date, create the T-3h trigger and the T-90 go/no-go now (the templates' intake does this too and records a gap when it cannot).
+8. Watch the stakeholder channels for the whole run: the requester's thread and the comments on any artifact you share. Set a watch (a Monitor or a scheduled check) that appends new messages to `ask.md`, and pass the links as `channels`; the templates also check them before judging and before packaging and stop with `STEER` on material input.
+
+The history pass (rules, agreed scope, protected facts, prior rejections, decided items, overlapping asks) runs as the first agent of every template; inline runs start a read-only subagent for it.
+
+## 4. Classify: track, size, risk, stop point
+
+| Track | Signals in the ask | Reference | Template |
+|---|---|---|---|
+| ui | screen, page, flow, mock, redesign, component, admin UI | `references/ui-design.md` | `workflows/design-gauntlet.js` |
+| data | dashboard, metrics page, report view, chart | `references/dashboard-data.md` | `workflows/design-gauntlet.js` (track `data`) |
+| art | illustration, badge, hero art, social card, brand visuals | `references/visual-art.md` | `workflows/design-gauntlet.js` (track `art`) |
+| copy | email, landing or comparison page copy, announcement | `references/copy-email.md` | `workflows/copy-gauntlet.js` |
+| comms | a post, DM, team doc or reply made as the owner | `references/copy-email.md` (comms) | `workflows/copy-gauntlet.js` (track `comms`, size s) |
+| build | feature, fix, backend change, anything that merges | `references/feature-build.md` | `workflows/build-gauntlet.js` |
+| tool, app, pipeline, experiment, review, ops | plugin, desktop app or extension, LLM pipeline, A/B setup, someone else's PR, backfill or third-party change | `references/feature-build.md` (variants) | `workflows/build-gauntlet.js` (set `track`) |
+| plan | research, plan, strategy, analysis, "why did X happen" | `references/research-plan.md` | `workflows/research-gauntlet.js` |
+
+More than one track is normal. Chain them: design (or copy) runs first and stops at an approved preview; the build run then uses the approved mock as its mock-vs-build reference.
+
+**Size** (detected, overridable with `--size`):
+
+| Tier | Use when | Diverge | Judge | Loop |
+|---|---|---|---|---|
+| s | one surface, existing components, a concrete note | 1-2 options | owner-rubric lens + one cold reader | 1 fix round, then one re-gate |
+| m | one feature on 1-2 surfaces | 3 directions (12-up sheet for art) | full panel | caps in `references/loops.md` |
+| l | several surfaces or repos, strategy, campaigns | 3 directions or 12-up plus a research triad | full panel + domain lens | caps |
+
+Size up when a second surface appears, the strict risk class applies, or the owner says "full gauntlet". Never skippable at any size: annotated screenshots for anything visual; simplify plus one real review for any code; real-use verify for builds.
+
+**Risk class**: `strict` when the work touches any class the profile lists (by default checkout, payments, refunds, auth and security, live email sends, prod data writes). Strict blocks on medium findings everywhere and always stops at `preview` before merge unless the profile's sign-off map says otherwise.
+
+**Stop point** defaults: `live` for builds, `preview` for design, copy and plans, `preview` whenever the owner says "show me first". `--stop-at` and `--no-ship` override.
+
+## 5. `--dry-run`
+
+Do S0 steps 2-6 read-only and print the plan: restatement, reading chosen (or the one ambiguity question), tracks, size, risk, stop point, each phase with the skill each runs (resolved through the profile), gates that apply, the template and the exact `args` JSON, the run folder that would be created, and what the owner sees when. Start no agents and write no files.
+
+## 6. Run it
+
+**When multi-agent orchestration is allowed** (ultracode is on, or the owner opted into workflows):
+1. Load the `workflow-authoring` skill.
+2. Copy the matching template from `${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/workflows/` into the run folder as `workflow.js`, so steering edits stay with the run.
+3. Call the Workflow tool with `scriptPath` set to that copy and `args`:
+
+```json
+{
+  "goal": "<verbatim ask>",
+  "runDir": "<absolute run folder>",
+  "profile": "<resolved profile path>",
+  "track": "ui",
+  "size": "m",
+  "risk": "normal",
+  "stopAt": "preview",
+  "noShip": false,
+  "targets": ["<urls, routes or paths>"],
+  "exemplars": ["<named exemplars or capture paths>"],
+  "skills": { "intent": "<skill>", "craft": "<skill>", "...": "resolved from profile.skills" },
+  "toolsDir": "${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts",
+  "reading": "<owner-confirmed reading, only after an ambiguity question>",
+  "audience": "<who reads the output; scopes culture terms in lint>",
+  "voice": { "key": "<profile voice.key>", "samples_max": 3, "must_run": ["<profile voice.must_run>"] },
+  "calibration": { "accepted": [{ "label": "", "path": "" }], "rejected": [{ "label": "", "path": "" }] },
+  "concurrency": { "headless_browsers": 6 },
+  "channels": ["<requester thread link>", "<shared artifact link>"],
+  "antiExemplars": [{ "label": "", "path": "<profile anti_exemplars.items>" }],
+  "bannedModels": ["<profile art.banned_models>"],
+  "deliverWithinMinutes": 15,
+  "yieldTarget": 0.8,
+  "budgetUsd": null,
+  "postMetrics": false,
+  "watchMinutes": 30,
+  "answers": [{ "card": "<decision card id>", "answer": "<owner's words>", "at": "<ISO time the answer came in>" }],
+  "phoneScreensMax": 8
+}
+```
+
+Template-specific args (repos, approved mock, angles, readers, pick) are documented at the top of each template.
+
+`phoneScreensMax` is the profile's `readability.phone_screens_max` (default 8): the most phone screens a brief may budget, raised only after the owner's quoted OK. `voice`, `calibration` and `concurrency` come straight from the profile keys of the same names (`concurrency` carries `headless_browsers`, `workflows`, `test_suites_per_repo` and `test_suites_total`; the templates cap browser fan-outs, workflow load and per-repo test suites with them). `antiExemplars` is `anti_exemplars.items`, `bannedModels` is `art.banned_models`, `deliverWithinMinutes` is `delivery.deliver_within_minutes`, `watchMinutes` is `ship.watch_minutes` (`strict` for the strict class, else `default`; build only). `postMetrics` is true whenever the run will post numbers to chat: it adds the `chart_post` role (the templates also detect it from the intake surfaces and, for posts, from the final text). `costOk` is never in the first call. `feedback` is only for `/gauntlet feedback` (section 10).
+
+4. Read the result. Act on its `status`:
+   - `NEEDS_OWNER`: ask the one-line question (or send the decision cards the domain gate produced), append the answer to `ask.md` as a `## answer | owner | <time>` block, re-invoke with `reading` or `answers` (each answer with its `at`).
+   - `AWAITING_PICK`: show the numbered art sheet, or the directions when the owner proxy was not trusted (`reason` says why), take the pick, re-invoke with `resumeFromRunId` and `pick`.
+   - `AWAITING_COST_OK`: tell the owner the measured cost the result gives (step, units, total). On OK, re-invoke with `resumeFromRunId` and `costOk: ["<step>"]`. Never pass `costOk` before the owner has seen the number.
+   - `STEER`: new owner or stakeholder input changes the work. It is already in `ask.md`; edit `workflow.js` if the steps change and re-invoke with `resumeFromRunId`.
+   - `HELD` (build): waiting on a deploy slot, the freeze calendar, the owner's OK for an ops real run, or (strict risk class) the owner's OK on the annotated preview. The run already sent the owner a PREVIEW, built a "Ship it?" decision card and registered a tracked resume task. Re-invoke with `resumeFromRunId` and `ownerApproved: true` on the owner's OK, with `opsApproved: true` after a yes to the dry-run counts, or at `wait_until` for a slot. A strict hold never reports `PASS`.
+   - `PASS` / `PASS_WITH_RESIDUALS`: run the self-audit (section 9), then deliver. `owner_pick` set means the proxy was not trusted: present it for the owner's approval, never as a pass.
+   - `BLOCKED`: deliver the residual list with evidence, the process `gaps` and the decision cards the run produced. A real high finding held open at the cap is a correct `BLOCKED`, not a broken gate.
+   - Owner answers to any decision card go back in as `answers` (with `resumeFromRunId` when the run should continue); the intake applies each answer everywhere it touches and records a gap if one is not applied.
+
+**Steering mid-run**: append the new instruction to `ask.md`, edit `workflow.js` in the run folder, and re-invoke with `resumeFromRunId`; finished phases come back from the cache. Never message running workflow agents.
+
+**Otherwise** (no orchestration permission, or the Workflow tool is unavailable): run the same phases inline with subagents. Use one subagent per independent unit (directions, lenses, repos), read-only lenses in parallel, one fixer per repo or surface, and the same schemas, caps, plateau rule and exit states from `references/loops.md`. Keep `ledger.json` current in the run folder after every round.
+
+## 7. The spine
+
+| Step | What happens | Detail |
+|---|---|---|
+| S0 Intake | ask.md, restatement, ambiguity, constraints, history pass, registration | section 3 |
+| S1 Ground truth | real screens 1440 then 390, code map, domain mechanic, already-exists check, data inventory, surface inventory, brand sheet, exemplars and anti-exemplars | track file |
+| S2 Frame | `brief.md` via the intent skill: job, 5-second question, states, word budget, touch-list, protected content, premise answers, threat model for auth/payment/fraud, decision bar for experiments | track file |
+| S3 Diverge | options by size; each runs the track's skill chain in real context | track file |
+| S4 Judge | panel with owner-rubric lens, cold reader, evidence/premise lens (+ domain for m/l); calibrated taste panels; tally, winner, grafts; within 0.5 on taste → decision card with a default | `references/gates.md` |
+| S5 Converge | build winner + grafts, sibling states, real data, measured polish | track file |
+| S6 Gate loop | read-only lenses → optional skeptic → one fixer per surface → re-gate; caps, plateau, exit states | `references/loops.md` |
+| S7 Verify | evidence, coverage, mock vs build, nothing lost, render lint, real-use, spot-check | `references/gates.md` |
+| S8 Package | review page, annotated before/after, scores, findings, skills, coverage, max 3 decision cards | `references/deliverables.md` |
+| S9 Ship | pre-ship coordination, merge when a slot is ready, deploy, live verify, flags, tell the requester, follow through on decisions and handoffs | `references/feature-build.md` |
+| S10 Learn | owner's verbatim feedback into the rubric, decisions into the ledger, `outcome.json` | section 10 |
+
+## 8. Gates at a glance
+
+Severity enum: `critical | high | medium | low`. Design gates block on critical and high; code gates on critical, high and medium; strict risk on medium everywhere. Fixers fix all confirmed findings; severity only sets the order. Full pass conditions, thresholds and judge prompts are in `references/gates.md`.
+
+| Gate | Applies to | Pass in one line |
+|---|---|---|
+| G0 Intent lock and premise | all | ask.md verbatim, premise checklist sourced, every constraint met or changed with OK |
+| G1 Skill evidence | all | each required skill in `skills.json` with what it changed and skill-specific proof; a failed proof re-runs its step, a missing role gets a remedy step, then one re-check |
+| G2 Real context and domain model | ui, data, pages, experiment | built on the real thing, domain lens passed before any mock |
+| G3 Brand, bans, anti-exemplars | ui, art, data, pages | token diff, signature elements kept, zero ban hits, unlike the nearest anti-exemplar |
+| G4 Judge panel | all but art picks | design every lens >= 8.0, owner lens >= 8.5, beats exemplars and today; copy every judge >= 9, excitement >= 8, far_better; plan goal fidelity >= 9 |
+| G5 Readability | human-facing output | word budget, 5-second answer on first screen, proof beside every number, copy-lint 0, no agent-estimated dates (`text-audit.py dates`), cold readers pass |
+| G6 Evidence | all | every number and attribution sourced, negative claims tested fairly, protected facts kept |
+| G7 Code | build, review, tool | simplify then one real review on the final commit, 0 confirmed critical/high/medium, green = checks + approved + 0 unresolved |
+| G8 Coverage | build, redesigns | every scope item and surface built and verified or cut with OK |
+| G9 Mock vs build | builds, copy and emails with an approved reference or cloned template | every element match / intentional (sourced) / missing (`parity-check.py elements` for copy); missing blocks merge and flags |
+| G10 Touch-scope, nothing lost | redesigns, section redos, fixes | only touch-list changed, heading and item counts match, protected content present |
+| G11 Screenshot hygiene, render lint | anything with images | 1440 then 390, burned-in viewer-only callouts, looks like prod, lint clean, every PNG opened by the orchestrator (`report-check.py`) |
+| G12 Real-use verify | anything shipped | proof per surface type (page loaded in prod, real send, real post, installed build, guard fires on live config); web adds an error watch for the profile's minutes, approved flags read back on and the requester told, each re-checked by an independent auditor |
+| G13 Pre-ship coordination | anything that ships | deadline triggers, env claim, no overlapping deploys, freeze and hours rules |
+| G14 Publish | all | owner first, then stakeholders; `publish-check.mjs compliance` before, read-back plus `publish-check.mjs diff` after publishing and after any format conversion, `report-check.py --require-publish` at 0 before sharing |
+| G15 Comms | posts made as the owner | ban-list grep 0, says only what the owner said |
+| G16 Ops | third-party and prod writes | read-only until OK, backup, dry run, one at a time, recount |
+| G17 Spot-check | batch output | orchestrator samples random + known-bad items until a fresh sample is clean |
+
+## 9. Orchestrator self-audit before any report
+
+These steps are yours, the main session. A subagent's audit does not replace them, and the report waits until `report-check.py` exits 0.
+
+1. **Save the result.** Write the workflow's whole return value to `<run>/review/result.json`. `report-check.py` reads `must_open` from it.
+2. **Look at every image yourself (G11).** Read every PNG in `must_open` (and every image the review page shows) at full size with the Read tool. After each one, append to `<run>/review/opened.json`: `{ "path": "<absolute path>", "sha256": "<shasum -a 256 of that file>", "note": "<what you saw, five or more plain words>", "ok": true }`. Anything stretched, squeezed, cut off, beige, off-brand, fake-looking or carrying process words in a callout gets `"ok": false` and goes back as a finding (fix, re-shoot, open again, append a new entry), never into the report.
+3. **Run the report gate.** `python3 ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/report-check.py <run>`. It fails on any `must_open` PNG with no opened entry, a file that changed after you opened it, a vague note, an image you judged not ok, a failed share-compliance report, or a published page whose read-back did not pass (step 6). Nothing goes to the owner until it exits 0.
+4. **Spot-check batch output yourself (G17).** For any batch (generated cards or images, closures, triage, backfills, pipeline outputs; the result's `spot_check` or `ladder` names the manifest), run `python3 ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/spot-sample.py <manifest> --n 12 --seed "<run>#<k>" --known-bad <file> --exclude <seen.json> --record <seen.json>` and open every sampled item. Fix the rule behind any miss, then draw a fresh sample; stop only when a fresh random sample is clean. Report the sample sizes and the misses fixed.
+5. **Read `gaps` and `audit`.** The template's audit already ran a G1 fix round: it re-ran every step whose skill proof failed on disk, ran a remedy step for any required role with no proof, rebuilt the package and checked again (`audit.g1` lists what it re-ran). A gap that is still there (a skill with no proof after that round, a missing trigger, an unapplied answer, a failed self-audit) means `BLOCKED`. Fix the step and re-invoke with `resumeFromRunId`; never write proof by hand.
+6. **Publish, then read it back (G14).** When the deliverable goes out as a published page (an Artifact, a shared page):
+   - before publishing, `review/publish-compliance.json` must say ok (the package step ran `scripts/publish-check.mjs compliance`: PNG, WebP or GIF images only; fonts only from the allowed hosts), and every image converted to another format has a passing `scripts/publish-check.mjs diff --before <original> --after <converted>` report in `review/conversions/`;
+   - after publishing, read the page back (for a claude.ai Artifact: the read action for the page, and `paths` for every published file, into `<run>/review/readback/`), then run `node ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/publish-check.mjs diff --before <run>/review/index.html --after <run>/review/readback/<page> --out <run>/review/readback-diff.json`. It fails on blanked regions (lost rings, icons, charts), broken or missing images, fewer SVG elements, height drift or pixel drift;
+   - record `[{ "url": "<published link>", "readback": "<read-back page path>", "diff_report": "<run>/review/readback-diff.json", "audience": "owner", "published_at": "<ISO time with offset>", "link": "<the message or thread link where the owner got it>" }]` in `<run>/review/published.json` and run `report-check.py <run> --require-publish` again. Share the link only when it exits 0. A failed read-back is fixed at the source and published again (#113: a conversion blanked the background rings and 8 icons).
+
+Then check, and send work back instead of passing it on:
+- every output file named in the result exists on disk;
+- an agent is actually running before anything is called "in progress";
+- agents' self-projected scores are replaced by a real rescore;
+- skipped steps are sent back ("couldn't reproduce, so no screenshots" is not an answer);
+- "not done" lists are read and block the merge;
+- agent-built "needs you" lists are checked against the ledger so nothing decided is asked again;
+- `skills.json` answers "did you run X?", never memory;
+- protected facts are still present in every deliverable (`scripts/text-audit.py protected`) and no protected row was deleted or changed without the owner's OK (`scripts/text-audit.py facts-guard <run>/facts.json` against the intake baseline), internal notes are absent (`scripts/text-audit.py lint`), and no calendar date is agent-estimated (`scripts/text-audit.py dates --facts <run>/facts.json <files>`: every date must be owner-set, stakeholder-set or measured in `facts.json`, or in a backup recorded in the intake manifest; plans use phases with `done_when`). A date that was in the owner's page before the run is never deleted: the S0 snapshot records it as a protected fact and `kept-dates` fails when it is gone. Never snapshot a page after intake to make a date pass: `snapshot --facts` is refused once `facts.baseline.json` exists, and only the intake manifest's backups count, because a later backup would turn the run's own dates into owner facts; `facts-guard --expect-manifest-rows/--expect-manifest-sha/--expect-started` fails when the intake manifest or `.started` changed;
+- freeze and deadline dates in every deliverable and post match the owner's (`scripts/date-check.py events <run>/ground-truth/freeze.json <files>` and `weekdays <files>`; #80).
+
+## 10. After delivery
+
+- **Feedback rounds** (`/gauntlet feedback <notes>`): re-invoke the run's own `workflow.js` (same `runDir`, a fresh run, not a resume) with `feedback: [{ "note": "<owner's words, verbatim>" }, ...]`, one entry per note. The template's feedback mode then: restates each note in `feedback/round-N/notes.json` with the exact aspects it criticizes and a touch-list of only those aspects; backs up the deliverable first; applies every note in one batched pass; re-shoots every affected image; writes `feedback/round-N/diff.html` (one before/after per note with its quote); and re-gates with the feedback auditor (`notes_unaddressed`, `changes_outside_touch`, `notes_without_diff` all 0), nothing-lost (headings, protected facts, constraints), render lint and the track's own judges (design: owner, craft, cold reader, readability, brand, real context; copy: owner, recipient, readability; plan: goal fidelity, owner, evidence, cold reader; build: correctness, one real review on the final commit, and design). Send the owner `diff.html` first. A build's feedback round does not stop at the diff: after the re-gate passes, each fix goes through the same pre-ship checks (with the freeze and weekday check), deploy, live verify, error watch and flags as the main run. By default each owner-requested fix ships as it lands (one note at a time; `shipEachFix: false` batches them; strict risk batches and waits for the owner's OK); a blocked or held fix stops the round and the remaining notes are listed in `notes_pending`.
+- **Publishing after the owner's OK**: every publish (a new page, a republish after a feedback round, a stakeholder copy) repeats section 9 step 6: compliance before, read-back and `publish-check.mjs diff` after, a `published.json` entry with its `audience`, and `report-check.py --require-publish` at exit 0 before the link goes out. The owner always gets it first: before any share or post to anyone else, save the text that goes out under `<run>/review/posts/` and run `report-check.py <run> --may-share stakeholders --ok-quote "<owner's words>" --text <that file>`; it must exit 0 (an owner entry with a clean read-back and a `published_at`, an OK quoted word for word from an owner block in `ask.md` or an owner answer in `answers.json` given after that `published_at`, and freeze and deadline dates in the text that match `freeze.json`). The original ask is never the OK: it was written before the owner saw anything (#69). The stakeholder entry then records that `owner_ok`, its `published_at` and its `text`. Any format conversion (SVG to PNG, PNG to WebP, a re-encoded screenshot) gets its own `publish-check.mjs diff --before <original> --after <converted>` first.
+- **Previews and delivery time**: the templates send the owner a labeled `PREVIEW: <milestone>` at S4 winner, S6 PASS and S9 live, with gated pieces only (results list them in `previews`). Follow-through registers a delivery deadline at `deliverWithinMinutes` after the run ends; deliver before it fires.
+- **Follow-through**: the templates' follow-through step registers, in the tracker, a nudge for every open decision card (it applies the card's default at its deadline and records the verdict), a task for every promised handoff (`done_when` is the message link), and the S10 learn task; a missing registration is a process gap. When the owner answers, re-invoke with `answers`; the run applies each answer everywhere it touches, logs it and closes the card.
+- **Learn** (`/gauntlet learn`): save the owner's verbatim reaction quotes to the rubric named in the profile, decisions to the ledger, new rules to memory, and write `outcome.json` (verdict, sentiment quote, iterations, cost, caught by gates, caught only by the owner).
+
+## 11. Sub-modes
+
+- `/gauntlet verify-live <url...>`: G12 on its own, per surface type, with screenshots as proof.
+- `/gauntlet coverage-audit`: compare recent annotated designs and agreed scope against what shipped; build a coverage table and propose the missing work.
+- `/gauntlet feedback <notes>`: one batched feedback round on the last run, run by the template's feedback mode (section 10).
+- `/gauntlet learn`: S10 on its own.
+
+## Additional resources
+
+### Reference files
+- **`references/gates.md`**: G0-G17 in full, thresholds, judge lens prompts, calibration, schemas.
+- **`references/loops.md`**: fix and re-gate loop, plateau and reframe, exit states, resolution rules, steering, concurrency, hygiene.
+- **`references/deliverables.md`**: review page, annotated screenshots, before/after, decision cards, previews, live verify table, reporting.
+- **`references/failure-modes.md`**: each logged failure mode and the guard that prevents it.
+- Track files: **`ui-design.md`**, **`copy-email.md`**, **`feature-build.md`**, **`research-plan.md`**, **`dashboard-data.md`**, **`visual-art.md`**.
+
+### Workflow templates (`workflows/`)
+- **`design-gauntlet.js`**: ui, data and art (12-up sheet, then narrowing after the pick).
+- **`copy-gauntlet.js`**: copy, email, pages, announcements, comms.
+- **`build-gauntlet.js`**: build and its variants through live.
+- **`research-gauntlet.js`**: research, plans, strategy, analysis.
+
+All four share one core block (schemas, lenses, gate loop, package, audit). `scripts/check-workflows.mjs` checks that they parse, that `meta` is a pure literal, that phases match, and that the core blocks are identical.
+
+### Scripts (`scripts/`)
+Deterministic checks the templates call; agents run them instead of eyeballing.
+- **`shoot.mjs`**: standard captures (1440 then 390, light and dark) with visible text, first-screen text, heading outline and render metadata per capture, including the phone-screen count (widths of 430 or less use a phone-height viewport) (G11, G5, G10). Node 22 and Chrome; no npm packages.
+- **`render-lint.mjs`**: horizontal scroll, off-screen elements, clipped text, broken, distorted or over-cropped images, prices and dates split across lines, CSS that does not parse, layout shift; `--pngs` flags images too tall to send (G11).
+- **`annotate.mjs`**: burns numbered viewer-only callouts into a screenshot (rejects process words) and builds labeled side-by-sides (G11, G3, G4).
+- **`brand-check.py`**: palette diff against the brand sheet, beige or warm-paper surfaces, banned fonts (G3).
+- **`text-audit.py`**: `words`, `headings` (exit 2 when nothing can be compared), `protected` / `date-guard` (also checks baseline rows deleted from `facts.json`), `dates --facts` (agent-estimated dates: a calendar date passes only through a `facts.json` row in the intake baseline, a row whose quote is part of the owner's own words and holds its value date, or a backup in the intake manifest re-checked now; a row added by hand never counts; timestamps pass), `kept-dates` (every date in the trusted backup is still in the deliverable unless the owner's quoted OK changed it), `screens` (phone screens at 390 from `shoot.mjs` meta against the brief's `Phone screens: N`, with the budget capped at today's count and the profile ceiling unless the owner OKs more in words that name the budget), `brief-limits` (the brief's `Word budget: N`, `Phone screens: N` and `Off-palette colors allowed: N` lines, read by script so the gate never takes a lens's own limit), `noise` (live-session noise budget for apps), `snapshot` (backup before a redo; trusted only from the base branch with `--base` or of a file unchanged since the run start; `--facts` records a trusted page's dates as protected facts and refuses the rest, a `--run` that is not the folder of `facts.json`, a run past intake with no `.started`, and any `--facts` once `facts.baseline.json` exists), `facts-baseline` and `facts-guard` (the intake baseline of `facts.json` rows and the intake manifest of trusted backups, each with its row count and sha256, and the run start, all kept by the orchestrator; a protected row lost or changed without the owner's OK fails, and so does a baseline that shrank or was rewritten, an intake manifest that changed, or a `.started` whose time changed: `facts-guard --expect-rows N --expect-sha SHA --expect-manifest-rows M --expect-manifest-sha MSHA --expect-started ISO`), `lint` with the profile's banned terms, culture terms per `--audience`, `--comms` bans and `--facts` dates (G5, G6, G10, G15).
+- **`parity-check.py`**: `elements <reference> <build>`: element-level parity with an approved reference or cloned template (structure, style declarations, image and button counts; text changes are free; intentional differences need a source); `heroes <pages...>`: the same hero on more than one page (G9, G0 reference constraints).
+- **`publish-check.mjs`**: `compliance <page.html>` (image formats and font hosts) and `diff --before --after` (pixel drift, blanked regions, broken images, lost SVGs) for format conversions and publish read-backs (G14).
+- **`report-check.py`**: the orchestrator's own report gate: every `must_open` PNG opened (sha256 match, specific note, ok), share compliance, a passing read-back for every published page, and owner first (every entry has an `audience`; an owner entry has a `published_at`; a non-owner share needs an earlier owner entry and an `owner_ok` the owner gave after it; a post needs its `text`, and every text's freeze and deadline dates must match `freeze.json`); `--may-share` gates a stakeholder share or post before it happens (G11, G14).
+- **`owner_quote.py`**: the shared check that an "owner OK" quote is the owner's own words, given after the item was proposed: it must match an owner block of `ask.md` (`## <kind> | owner | <ISO time>`) or an owner answer in `answers.json`, dated after the item's `proposed_at` (or answering the card that proposed it); the original ask, readings and stakeholder lines never count (used by coverage, constraints, kept dates, facts guard, screens and report checks).
+- **`date-check.py`**: G13: `weekdays` (every weekday written next to a date names the right weekday), `freeze --at` (inside a freeze window, and the window's stated weekdays match its dates) and `events` (every freeze or deadline mention in a deliverable or post names the owner's weekday and date from `freeze.json`); every track's readability lens and self-audit run `events` and `weekdays`, the build's pre-ship step runs all three and holds on a freeze, and `report-check.py` runs `events` on post text.
+- **`coverage.py`**: the G8 coverage table from `scope.json` plus builders' not-done lists; a `cut_with_ok` passes only with the owner's OK given after its `proposed_at` (`owner_quote.py`).
+- **`constraints-check.py`**: every constraint met with evidence or changed with the owner's quoted OK given after its `proposed_at` (`owner_quote.py`); a `reference` constraint is met only with a passing `parity-check.py elements` report (G0, G10).
+- **`spot-sample.py`**: reproducible random plus known-bad samples that never repeat (G17).
+- **`skill-proof.py`**: G1 on disk: each skill artifact exists and is newer than the run start (`.started`); proof text is specific.
+- **`context-check.py`**: G2: each design `meta.json` says it was rendered in the real page with its surrounding content, real data, measured added height, 1440 first. `--measured` adds the measured-polish checks (phone widths 360, 390 and 430 rendered, off-scale count driven to 0, a clean render-lint report) that the design track's converge step and a build's UI pass both run.
+- **`live-coverage.py`**: G12: every `scope.json` surface loaded live at every width, signed in where needed, with the served version matching the merged build on a cache-bypassing request.
+- **`provenance-check.py`**: every generated image under `art/` logged with model, provider and cost; `banned_model_hits` 0.
+- **`yield-check.py`**: share of batch items with a passing output against the yield target (default 80%).
+- **`check-workflows.mjs`**: validate templates (parse, pure `meta`, phases, identical core block, helpers exist).
+- **`portability_scrub.py`**: grep files and git history for personal or company terms before any push of a plugin or skill.
+
+### Configuration
+- **`${CLAUDE_PLUGIN_ROOT}/profile.example.md`**: every profile key with neutral placeholders.

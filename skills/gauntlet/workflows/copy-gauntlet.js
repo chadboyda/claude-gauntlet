@@ -1,0 +1,1105 @@
+export const meta = {
+  name: 'copy-gauntlet',
+  description: 'Gauntlet for emails, page copy, announcements and posts made as the owner: research (culture, voice, template, brand, surfaces), angle drafts, per-draft judges, graft synthesis, numeric copy gate with a bounded fix loop, metric charts for posts, real renders, coverage, element-level parity with the approved reference, brand bans and a review package',
+  whenToUse: 'A /gauntlet run on the copy or comms track. Copy into the run folder, then run with scriptPath and args.',
+  phases: [
+    { title: 'Intake', detail: 'history pass, premise check, constraints, protected facts' },
+    { title: 'Research', detail: 'culture check, voice from real samples, template and recipient data, today\'s version, brand sheet, surface inventory' },
+    { title: 'Frame', detail: 'intent: what the reader feels and does, one primary action, word budget' },
+    { title: 'Draft', detail: 'angle drafts, each through the copy skill chain, judged per draft' },
+    { title: 'Judge', detail: 'rank, then synthesize the winner with grafts' },
+    { title: 'Gate', detail: 'every judge >= 9, excitement >= 8, far_better' },
+    { title: 'Fix', detail: 'one fixer; reframe with the recipient real numbers on a plateau' },
+    { title: 'Render', detail: 'light and dark, desktop and 390, before/after, test send prepared' },
+    { title: 'Verify', detail: 'coverage of every surface, nothing lost, element parity with the reference, brand bans, duplicate heroes, render lint, evidence, metric charts' },
+    { title: 'Package', detail: 'annotated shots, review page, decision cards' },
+    { title: 'Audit', detail: 'self-audit before anything reaches the owner' },
+  ],
+}
+
+// Track args (besides the shared ones in the core block):
+//   track: 'copy' | 'comms'                default 'copy'
+//   kind: 'email' | 'page' | 'announcement' | 'post'   default 'email' ('post' for comms)
+//   angles: [{ key, brief }]               override the default angles
+//   recipient: string                      who reads it (persona for the cold judge), e.g. "a customer who just bought"
+//   current: path or url                   today's version for the before/after (found in Research when absent)
+//   sendTest: boolean                      real test send to the owner's test inbox, then an arrival check (default true for email)
+//   approvedMock: path                     the approved reference to copy exactly (G9), e.g. an approved style or a cloned template page
+//   reference: path                        alias for approvedMock
+//   (comms and size s make 2 drafts; m and l make 3)
+//   (core args used here: feedback runs one batched feedback round on the delivered copy; bannedModels for any generated image)
+const DEFAULT_TRACK = 'copy'
+const DEFAULT_STOP = 'preview'
+const DEFAULT_CAP = 3
+const GATE_KIND = 'design'
+
+// ---- gauntlet core v2 BEGIN (identical in every template; scripts/check-workflows.mjs enforces it) ----
+// Needs, declared above this block: DEFAULT_TRACK, DEFAULT_STOP, DEFAULT_CAP, GATE_KIND ('design' | 'code').
+// Shared args: goal (verbatim ask, required), runDir (absolute run folder, required), profile, track, size (s|m|l),
+// risk (normal|strict), stopAt (mock|preview|merge|live), noShip, targets[], exemplars[], skills {role: skill},
+// toolsDir (plugin scripts dir), reading (owner-confirmed reading), maxRounds (<= 4), calibrate (default true),
+// audience (who reads the output; scopes culture terms in lint), answers [{card, answer}] (owner answers to earlier
+// decision cards), budgetUsd (spend cap for paid steps), costOk (true or [step labels]: the owner OK'd the stated
+// cost; kept out of every prompt so resume keeps the cache), voice {key, samples_max, must_run[]},
+// calibration {accepted:[{label, path}], rejected:[{label, path}]}, concurrency {headless_browsers, workflows,
+// test_suites_per_repo, test_suites_total}, channels [thread or artifact links to watch], firstScreenWords (G5 first-screen cap),
+// antiExemplars [{label, path}] (real captures for the G3 side-by-side), bannedModels [model names] (profile art.banned_models),
+// deliverWithinMinutes (profile delivery.deliver_within_minutes), yieldTarget (reject-only gates and batches, default 0.8),
+// feedback [{note, aspect?}] (verbatim owner notes on the delivered result: runs the feedback round instead of a fresh run),
+// postMetrics (true when metrics will be posted to chat; also detected from the intake surfaces: requires the chart_post role),
+// phoneScreensMax (profile readability.phone_screens_max: the most phone screens a brief may budget without the owner's OK).
+const A = (args && typeof args === 'object') ? args : {}
+const GOAL = A.goal || A.ask || ''
+if (!GOAL) throw new Error('gauntlet: args.goal is required (the verbatim ask)')
+if (!A.runDir) throw new Error('gauntlet: args.runDir is required (absolute run folder, never /tmp)')
+const RUN = A.runDir
+const PROFILE = A.profile || '~/.config/gauntlet/profile.md'
+const TRACK = A.track || DEFAULT_TRACK
+const SIZE = ['s', 'm', 'l'].includes(A.size) ? A.size : 'm'
+const RISK = A.risk === 'strict' ? 'strict' : 'normal'
+const STOP_AT = A.stopAt || DEFAULT_STOP
+const NO_SHIP = A.noShip === true
+const TARGETS = Array.isArray(A.targets) ? A.targets : (A.targets ? [String(A.targets)] : [])
+const EXEMPLARS = Array.isArray(A.exemplars) ? A.exemplars : []
+const SKILLS = (A.skills && typeof A.skills === 'object') ? A.skills : {}
+const TOOLS = A.toolsDir || '(the gauntlet plugin scripts dir)'
+const READING = A.reading || ''
+const AUDIENCE = A.audience || ''
+const ANSWERS = Array.isArray(A.answers) ? A.answers : []
+const SPEND_CAP = Number(A.budgetUsd) > 0 ? Number(A.budgetUsd) : null
+const VOICE = (A.voice && typeof A.voice === 'object') ? A.voice : {}
+const CONC = (A.concurrency && typeof A.concurrency === 'object') ? A.concurrency : {}
+const BROWSER_CAP = Math.max(1, Number(CONC.headless_browsers) || 6)
+const FANOUT = Math.max(1, Math.floor(BROWSER_CAP / 2))   // browser-using agents at once; each may hold two browsers
+const WORKFLOW_CAP = Math.max(1, Number(CONC.workflows) || 3)
+const SUITES_PER_REPO = Math.max(1, Number(CONC.test_suites_per_repo || CONC.docker_suites_per_repo) || 1)
+const SUITES_TOTAL = Math.max(1, Number(CONC.test_suites_total || CONC.docker_suites_total) || 2)
+const ANTI = (Array.isArray(A.antiExemplars) ? A.antiExemplars : []).filter(x => x && (typeof x === 'string' || x.path))
+  .map(x => typeof x === 'string' ? { label: x, path: x } : x)
+const BANNED_MODELS = Array.isArray(A.bannedModels) ? A.bannedModels.map(String) : ['flux']
+const DELIVER_MIN = Number(A.deliverWithinMinutes) > 0 ? Number(A.deliverWithinMinutes) : null
+const YIELD = Number(A.yieldTarget) > 0 ? Math.min(1, Number(A.yieldTarget)) : 0.8
+const FEEDBACK = (Array.isArray(A.feedback) ? A.feedback : []).map(x => typeof x === 'string' ? { note: x } : x).filter(x => x && x.note)
+const STARTED = `${RUN}/.started`          // created once at intake; G1 artifacts must be newer than it
+const PROVENANCE = `${RUN}/art/provenance.json`
+const FIRST_SCREEN = Number(A.firstScreenWords) || (TRACK === 'data' ? 120 : 150)
+const PHONE_MAX = Number(A.phoneScreensMax) > 0 ? Number(A.phoneScreensMax) : 8   // text-audit.py screens uses the same default ceiling
+const FREEZE = `${RUN}/ground-truth/freeze.json`  // freeze windows and deadline events, written at intake (date-check.py events)
+const CAP = SIZE === 's' ? 2 : Math.min(4, Math.max(1, Number(A.maxRounds) || DEFAULT_CAP))
+const BLOCK_SEV = (RISK === 'strict' || GATE_KIND === 'code') ? ['critical', 'high', 'medium'] : ['critical', 'high']
+const SEV_ORDER = { critical: 0, high: 1, medium: 2, low: 3 }
+const LIVE = ['open', 'pending', 'deferred']
+// --facts: any calendar date that is not in facts.json (owner-set, stakeholder-set or measured) counts as an agent-estimated date (#84, #110, F21)
+const LINT = `python3 ${TOOLS}/text-audit.py lint --profile ${PROFILE} --facts ${RUN}/facts.json${AUDIENCE ? ` --audience "${AUDIENCE}"` : ''}`
+const DATES = `python3 ${TOOLS}/text-audit.py dates --facts ${RUN}/facts.json`
+// metrics posted to chat go out as a chart through the chart_post role (R6.7); detected from the intake surfaces or args.postMetrics
+const CHAT_SURFACE = /\b(slack|chat|channel|thread|dm|canvas|#[a-z0-9-]+)\b/i
+const postsMetrics = it => A.postMetrics === true || ((it && it.surfaces) || []).some(s => CHAT_SURFACE.test(String(s)))
+const CHART_ROLE = () => (SKILLS.chart_post ? 'chart_post' : 'dataviz')
+
+// Skill roles. Optional roles count only when the profile maps them (args.skills); core roles always count.
+const OPTIONAL_ROLES = ['brand_voice', 'design_system', 'chart_post', 'market_research', 'plugin_review']
+const need = (...roles) => roles.filter(r => !OPTIONAL_ROLES.includes(r) || SKILLS[r])
+const sk = role => SKILLS[role]
+  ? `the "${SKILLS[role]}" skill`
+  : (OPTIONAL_ROLES.includes(role) ? `(no skill is mapped to the optional "${role}" role; skip it)`
+    : `the skill ${PROFILE} maps to the "${role}" role (if it maps none, use the closest installed skill and name it)`)
+
+const RULES = `GAUNTLET HARD RULES (every step):
+- Before working, read ${RUN}/ask.md (verbatim ask and follow-ups), ${RUN}/constraints.json, ${RUN}/rules.md and, when present, ${RUN}/brief.md and ${RUN}/answers.json. The owner's words and answers win over everything else.
+- Configuration: the owner profile ${PROFILE}, the project's CLAUDE.md files and any memory dir. Use only the skills, tools, voices, image models, destinations and people those files name.
+- Invoke every named skill with the Skill tool. Return skills_invoked with one entry per skill: role, skill, what it changed and the role's proof fields. A skill that ran without changing or gating anything does not count. Never claim a skill you did not invoke.
+- Real context only: real pages (inject into the live DOM where possible), real components, real data, real output. Never draw a component on a blank canvas or hand-write output that a system would produce. Mark proposed fields as proposed.
+- Desktop 1440 first, then 390; light and dark when themed. Capture with node ${TOOLS}/shoot.mjs; check with node ${TOOLS}/render-lint.mjs; burn in callouts and make side-by-sides with node ${TOOLS}/annotate.mjs. Open every PNG you produce at full size before you report it.
+- Core bans: beige, cream or "warm paper" palettes; the generic AI-dashboard look; clip-art; CSS-only or vector-only hero art; tired tropes (retro desktop OS, punk, bootleg tour, mixtape, sunburst-and-laurel badges); quirky display fonts; a one-off event style where the everyday brand look is needed; an isolated component on a gray page sized like a hero; an indexed "100 = first value" hero chart; the same hero on every page; plus every ban in the profile. Check palettes and fonts with python3 ${TOOLS}/brand-check.py.
+- Never add without the owner's OK: enforcement or blocking, new rules or required steps, legal or ethics hedging, removal of a capability, a change to a promise made to customers, a new surface or experiment arm.
+- Never delete or alter facts in ${RUN}/facts.json (owner-set dates, prices, approvals), even when you cannot source them: flag them instead. The intake baseline (${RUN}/facts.baseline.json) is checked by python3 ${TOOLS}/text-audit.py facts-guard: a protected row that disappears or changes value without the owner's OK fails the run. Never cut agreed scope in ${RUN}/scope.json without the owner's OK.
+- ${RUN}/ask.md is append-only. The verbatim ask comes first; every later block starts with a header line "## <kind> | <who> | <ISO time with offset> | <link>" (who: owner, stakeholder (<name>) or orchestrator). When you put a cut or change to the owner, append a block "## proposal | orchestrator | <ISO time now, with offset> | <item id>" saying what is proposed, and set the item's proposed_at to that same time (a decision card in ${RUN}/cards.json with its created_at and items does the same). An owner OK (ok_quote, owner_ok) is quoted word for word from an owner block written after that proposal (or an owner answer in ${RUN}/answers.json given after it); owner_quote.py reads the proposal itself, so a proposed_at with no proposal block, one before ${STARTED} or an owner line above the proposal never passes. An OK to share must name what it approves (the shared page's url or link, or a card made for that share). The original ask, readings and stakeholder lines are never an OK.
+- Change only what the brief's touch-list allows. Keep protected content (anything approved or praised). Back up before a redo with python3 ${TOOLS}/text-audit.py snapshot <files> --out <dir> (add --base <base branch> for files in a git repo), without --facts: after intake, snapshot --facts is refused, and only the backups intake recorded in ${RUN}/facts.intake-manifest.json count as the owner's page. Never add a date to ${RUN}/facts.json yourself, and never touch, recreate or delete ${STARTED}: a date the run wrote is never an owner fact (text-audit.py counts a facts.json row only when it is in the intake baseline, its quote is part of the owner's own words and holds its value date, or an intake backup holds the date).
+- Plain words; proof beside every number (compared to what, source, dates, n); no internal notes, version talk, ticket or code names in anything a person will read. Lint shipped text with: ${LINT}
+- Generated images: save every image a model generates under ${RUN}/art/ and append one entry per image to ${PROVENANCE} ({path, model, provider, cost_usd, step}; provider-reported cost). Use only the profile's image models; never a banned model (${BANNED_MODELS.join(', ')}).
+- Compliance, legal or disclosure findings get the least intrusive compliant design (for example a disclosure one click away where the rules allow it), never a wall of inline text; a visual judge checks the render.
+- Hygiene: all output under ${RUN}; unique temp paths (mktemp); slow commands in the background, then wait in the foreground (timeout 600s or less); never end your turn while a job you started runs; at most ${BROWSER_CAP} headless browsers machine-wide (count before you launch one; close yours when done); at most ${SUITES_PER_REPO} test suite per repo and ${SUITES_TOTAL} test or Docker suites machine-wide (check running test processes and containers before you start one, and wait for a slot). No repo, prod or third-party writes unless this step says so. No paid call unless this step says its cost was approved. Deterministic helpers live in ${TOOLS}.`
+
+const CTX = `GAUNTLET RUN | track ${TRACK} | size ${SIZE} | risk ${RISK} | stop at ${STOP_AT}${NO_SHIP ? ' | no ship' : ''}
+Run folder: ${RUN}
+Goal (verbatim): ${GOAL}
+${READING ? `Owner-confirmed reading: ${READING}\n` : ''}${ANSWERS.length ? `Owner answers (bind every step; apply each everywhere it touches): ${JSON.stringify(ANSWERS)}\n` : ''}${AUDIENCE ? `Audience: ${AUDIENCE}\n` : ''}Targets: ${TARGETS.length ? TARGETS.join(', ') : '(find them during ground truth)'}
+Exemplars: ${EXEMPLARS.length ? EXEMPLARS.join(', ') : '(from the profile and ground truth)'}
+${RULES}`
+
+// ---- schemas (typed; never parse scores or severities out of free text) ----
+const SEV = { type: 'string', enum: ['critical', 'high', 'medium', 'low'] }
+const REGISTERS = ['owner_posts', 'brand_email', 'brand_page', 'brand_post', 'other']
+const SKILL_EVIDENCE = { type: 'array', items: { type: 'object', properties: {
+  role: { type: 'string' }, skill: { type: 'string' }, changed: { type: 'string' }, proof: { type: 'string' },
+  artifact: { type: 'string' }, score: { type: 'number' }, count_before: { type: 'number' }, count_after: { type: 'number' }, findings: { type: 'number' },
+  voice_key: { type: 'string' }, samples: { type: 'array', items: { type: 'object', properties: { source: { type: 'string' }, register: { type: 'string', enum: REGISTERS } }, required: ['source', 'register'] } },
+  steps_run: { type: 'array', items: { type: 'string' } } },
+  required: ['role', 'skill', 'changed', 'proof'] } }
+const MEASURE = { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, value: { type: 'number' }, limit: { type: 'number' }, ok: { type: 'boolean' }, cmd: { type: 'string' } }, required: ['name', 'value', 'ok'] } }
+const FINDING = { type: 'object', properties: { id: { type: 'string' }, severity: SEV, where: { type: 'string' }, surface: { type: 'string' }, evidence: { type: 'string' }, problem: { type: 'string' }, fix: { type: 'string' }, kind: { type: 'string', enum: ['compliance', 'other'] } }, required: ['id', 'severity', 'where', 'evidence', 'problem', 'fix'] }
+const GATE = { type: 'object', properties: {
+  lens: { type: 'string' }, score: { type: 'number' }, pass: { type: 'boolean' },
+  beats_exemplars: { type: 'boolean' }, beats_today: { type: 'boolean' }, wins_on: { type: 'string' }, side_by_side: { type: 'string' },
+  anti_side_by_side: { type: 'string' }, token_diff: { type: 'string' },
+  signature: { type: 'array', items: { type: 'object', properties: { element: { type: 'string' }, kept: { type: 'boolean' }, note: { type: 'string' } }, required: ['element', 'kept'] } },
+  measures: MEASURE, excitement: { type: 'number' }, far_better: { type: 'boolean' },
+  prior_checks: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, fixed: { type: 'boolean' }, evidence: { type: 'string' } }, required: ['id', 'fixed', 'evidence'] } },
+  findings: { type: 'array', items: FINDING },
+  skills_invoked: SKILL_EVIDENCE, summary: { type: 'string' } },
+  required: ['lens', 'score', 'pass', 'prior_checks', 'findings', 'skills_invoked', 'summary'] }
+const STEP = { type: 'object', properties: { summary: { type: 'string' }, files_written: { type: 'array', items: { type: 'string' } }, skills_invoked: SKILL_EVIDENCE }, required: ['summary', 'files_written', 'skills_invoked'] }
+const VERDICTS = { type: 'object', properties: { verdicts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, real: { type: 'boolean' }, reason: { type: 'string' } }, required: ['id', 'real', 'reason'] } } }, required: ['verdicts'] }
+const FIXREPORT = { type: 'object', properties: {
+  fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, how: { type: 'string' }, proof: { type: 'string' } }, required: ['id', 'how', 'proof'] } },
+  disputed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, evidence: { type: 'string' } }, required: ['id', 'evidence'] } },
+  needs_owner: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, why: { type: 'string' }, options: { type: 'string' } }, required: ['id', 'why', 'options'] } },
+  rendered: { type: 'array', items: { type: 'string' } }, skills_invoked: SKILL_EVIDENCE, summary: { type: 'string' } },
+  required: ['fixed', 'disputed', 'needs_owner', 'skills_invoked', 'summary'] }
+const PANEL = { type: 'object', properties: {
+  judge: { type: 'string' },
+  scores: { type: 'array', items: { type: 'object', properties: { option: { type: 'string' }, score: { type: 'number' }, why: { type: 'string' } }, required: ['option', 'score', 'why'] } },
+  best: { type: 'string' }, must_fix: { type: 'array', items: { type: 'string' } }, grafts: { type: 'array', items: { type: 'string' } }, skills_invoked: SKILL_EVIDENCE },
+  required: ['judge', 'scores', 'best', 'must_fix', 'grafts', 'skills_invoked'] }
+const CALIB = { type: 'object', properties: { lens: { type: 'string' },
+  items: { type: 'array', items: { type: 'object', properties: { label: { type: 'string' }, path: { type: 'string' }, exists: { type: 'boolean' }, expected: { type: 'string', enum: ['accepted', 'rejected'] }, score: { type: 'number' } }, required: ['label', 'path', 'exists', 'expected', 'score'] } },
+  detail: { type: 'string' } }, required: ['lens', 'items', 'detail'] }
+const INTAKE = { type: 'object', properties: {
+  restatement: { type: 'string' }, object: { type: 'string' }, decision_served: { type: 'string' }, audience: { type: 'string' },
+  surfaces: { type: 'array', items: { type: 'string' } }, goal_in_owner_words: { type: 'string' },
+  ambiguity: { type: 'object', properties: { blocking: { type: 'boolean' }, readings: { type: 'array', items: { type: 'string' } }, question: { type: 'string' } }, required: ['blocking', 'question'] },
+  premise: { type: 'object', properties: { trigger_and_mechanism: { type: 'string' }, value_metric: { type: 'string' }, human_in_loop: { type: 'string' }, already_exists_or_fixed: { type: 'string' }, sources: { type: 'array', items: { type: 'string' } } }, required: ['trigger_and_mechanism', 'value_metric', 'already_exists_or_fixed', 'sources'] },
+  constraints: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, quote: { type: 'string' }, kind: { type: 'string', enum: ['format', 'reference', 'stop', 'keep', 'forbid'] } }, required: ['id', 'quote', 'kind'] } },
+  scope: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, item: { type: 'string' }, source_quote: { type: 'string' }, surface: { type: 'string' } }, required: ['id', 'item', 'source_quote'] } },
+  protected_facts: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, claim: { type: 'string' }, value: { type: 'string' }, source: { type: 'string' }, set_by: { type: 'string', enum: ['owner', 'stakeholder', 'measured'] }, protected: { type: 'boolean' } }, required: ['id', 'claim', 'value', 'source', 'set_by', 'protected'] } },
+  deadline: { type: 'object', properties: { iso: { type: 'string' }, quote: { type: 'string' }, set_by: { type: 'string' } }, required: ['iso', 'quote'] },
+  handoffs: { type: 'array', items: { type: 'object', properties: { who: { type: 'string' }, tells: { type: 'string' }, what: { type: 'string' }, source: { type: 'string' } }, required: ['who', 'what', 'source'] } },
+  channels: { type: 'array', items: { type: 'string' } },
+  answers_applied: { type: 'array', items: { type: 'object', properties: { card: { type: 'string' }, applied_to: { type: 'array', items: { type: 'string' } } }, required: ['card', 'applied_to'] } },
+  decided_already: { type: 'array', items: { type: 'string' } },
+  overlapping_asks: { type: 'array', items: { type: 'string' } },
+  sources_unreachable: { type: 'array', items: { type: 'string' } },
+  baseline_rows: { type: 'number' }, baseline_sha256: { type: 'string' },
+  intake_manifest_rows: { type: 'number' }, intake_manifest_sha256: { type: 'string' }, started_at: { type: 'string' },
+  files_written: { type: 'array', items: { type: 'string' } } },
+  required: ['restatement', 'object', 'decision_served', 'surfaces', 'goal_in_owner_words', 'ambiguity', 'premise', 'constraints', 'scope', 'protected_facts', 'handoffs', 'channels', 'baseline_rows', 'baseline_sha256', 'intake_manifest_rows', 'intake_manifest_sha256', 'started_at', 'files_written'] }
+const CARDS = { type: 'object', properties: { cards: { type: 'array', items: { type: 'object', properties: {
+  id: { type: 'string' }, question: { type: 'string' }, what_happens: { type: 'string' }, pick: { type: 'string' }, alternative: { type: 'string' },
+  numbers: { type: 'string' }, metric: { type: 'string' }, source: { type: 'string' }, default: { type: 'string' }, deadline: { type: 'string' } },
+  required: ['id', 'question', 'what_happens', 'pick', 'alternative', 'source', 'default', 'deadline'] } }, location: { type: 'string' }, skills_invoked: SKILL_EVIDENCE }, required: ['cards', 'skills_invoked'] }
+const PKG = { type: 'object', properties: { review_page: { type: 'string' }, shots: { type: 'array', items: { type: 'string' } }, final_pngs: { type: 'array', items: { type: 'string' } }, files_written: { type: 'array', items: { type: 'string' } }, skills_invoked: SKILL_EVIDENCE, summary: { type: 'string' } }, required: ['review_page', 'shots', 'final_pngs', 'files_written', 'skills_invoked', 'summary'] }
+const AUDIT = { type: 'object', properties: { ok: { type: 'boolean' }, problems: { type: 'array', items: { type: 'object', properties: { check: { type: 'string' }, problem: { type: 'string' }, fix_needed: { type: 'string' } }, required: ['check', 'problem', 'fix_needed'] } }, files_checked: { type: 'array', items: { type: 'string' } } }, required: ['ok', 'problems', 'files_checked'] }
+const LOAD = { type: 'object', properties: { ok: { type: 'boolean' }, load_per_cpu: { type: 'number' }, browsers_running: { type: 'number' }, workflows_running: { type: 'number' }, test_suites_running: { type: 'number' }, detail: { type: 'string' } }, required: ['ok', 'load_per_cpu', 'browsers_running', 'detail'] }
+const TRIGGERS = { type: 'object', properties: { created: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['t-3h', 't-90', 'register'] }, at: { type: 'string' }, tracker_id: { type: 'string' } }, required: ['kind', 'at', 'tracker_id'] } }, summary: { type: 'string' } }, required: ['created', 'summary'] }
+const CHAN = { type: 'object', properties: { new_items: { type: 'array', items: { type: 'object', properties: { source: { type: 'string' }, quote: { type: 'string' }, material: { type: 'boolean' }, why: { type: 'string' } }, required: ['source', 'quote', 'material'] } }, appended: { type: 'boolean' } }, required: ['new_items', 'appended'] }
+const FOLLOW = { type: 'object', properties: { tasks: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['decision', 'handoff', 'learn', 'deadline', 'run', 'deliver', 'resume'] }, ref: { type: 'string' }, tracker_id: { type: 'string' }, trigger: { type: 'string' }, default_action: { type: 'string' } }, required: ['kind', 'ref', 'tracker_id'] } }, outcome_path: { type: 'string' }, summary: { type: 'string' } }, required: ['tasks', 'outcome_path', 'summary'] }
+const COST = { type: 'object', properties: { units: { type: 'number' }, per_unit_usd: { type: 'number' }, total_usd: { type: 'number' }, basis: { type: 'string' } }, required: ['units', 'per_unit_usd', 'total_usd', 'basis'] }
+const PREVIEW = { type: 'object', properties: { sent: { type: 'boolean' }, where: { type: 'string' }, sent_at: { type: 'string' }, pieces: { type: 'array', items: { type: 'string' } }, still_checking: { type: 'string' }, reason: { type: 'string' } }, required: ['sent', 'pieces', 'still_checking'] }
+const SKILLCHK = { type: 'object', properties: { ok: { type: 'boolean' }, checked: { type: 'number' }, problems: { type: 'array', items: { type: 'object', properties: { step: { type: 'string' }, role: { type: 'string' }, problem: { type: 'string' } }, required: ['step', 'role', 'problem'] } } }, required: ['ok', 'checked', 'problems'] }
+const YIELDCHK = { type: 'object', properties: { n: { type: 'number' }, passed: { type: 'number' }, failed_ids: { type: 'array', items: { type: 'string' } }, cmd: { type: 'string' } }, required: ['n', 'passed', 'cmd'] }
+const SPOT = { type: 'object', properties: { sample: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, known_bad: { type: 'boolean' }, ok: { type: 'boolean' }, problem: { type: 'string' } }, required: ['id', 'ok'] } }, clean: { type: 'boolean' }, cmd: { type: 'string' } }, required: ['sample', 'clean', 'cmd'] }
+
+// ---- G1: mechanical skill proof. Every step that must run a skill goes through step(); its skills_invoked
+// entries land in SKILL_LOG (written verbatim to skills.json), and a missing role or proof reruns the step once.
+const SKILL_LOG = []
+const GAPS = []          // process gaps; any high gap blocks PASS
+let OWNER_PICK = ''      // set when the owner proxy is uncalibrated or advisory: the owner picks or approves
+let SPENT_USD = 0
+const PROOF_HINT = {
+  voice: 'voice_key, samples [{source, register}] within the profile cap, steps_run (the voice skill steps you ran)',
+  craft: 'score (its critique score) and the issues in proof', measure: 'count_before and count_after (off-scale values)',
+  intent: 'artifact (the brief path)', intent_evaluate: 'artifact or proof listing the states checked', inclusion: 'proof listing the WCAG checks',
+  copy: 'artifact (path to the replacement copy)', cro: 'artifact (path to the replacement copy)', copy_edit: 'artifact', email: 'artifact', brand_voice: 'artifact (voice rules) and samples',
+  review: 'findings (count on the final commit) and artifact (review output path)', simplify: 'proof (the changes it applied)', decisions: 'artifact (pack location)',
+  diverge: 'artifact (sheet path)', dataviz: 'artifact (chart path)', chart_post: 'artifact (chart image path)', plugin_review: 'findings (count) and artifact',
+  market_research: 'artifact (examples file with links)', design_system: 'proof (components and tokens used)', default: 'proof specific to the skill',
+}
+const has = v => typeof v === 'string' ? v.trim().length > 0 : v !== undefined && v !== null
+// proof must name the concrete work: a generic "ran the skill" or a short string is not proof (G1, #14, #43, #89)
+const GENERIC = /^\s*(ran|run|invoked|invoke|used|use|applied|apply|done|completed|complete|executed|called|checked|ok|yes|n\/?a|none|see above|as required)\b[\w\s:,.-]{0,40}$/i
+const specific = v => has(v) && v.trim().length >= 24 && new Set((v.toLowerCase().match(/[a-z0-9]{2,}/g) || [])).size >= 5 && !GENERIC.test(v)
+// an artifact is an absolute or home path to a file (checked on disk and against the run start by selfAudit), or a URL
+const isArtifact = v => has(v) && /^(\/|~\/|https?:\/\/)\S+$/.test(v.trim()) && (/^https?:/.test(v.trim()) || /\.[A-Za-z0-9]{1,6}$/.test(v.trim()))
+const artProof = e => isArtifact(e.artifact) && specific(e.changed)
+const PROOF = {
+  voice: e => has(e.voice_key) && (!VOICE.key || e.voice_key === VOICE.key) && Array.isArray(e.samples) && e.samples.length >= 1
+    && e.samples.length <= (Number(VOICE.samples_max) || 3) && e.samples.every(s => s && has(s.source) && s.source.trim().length >= 8)
+    && (VOICE.must_run || []).every(s => (e.steps_run || []).includes(s)) && specific(e.changed),
+  craft: e => typeof e.score === 'number' && e.score >= 0 && e.score <= 10 && specific(e.proof),
+  measure: e => typeof e.count_before === 'number' && typeof e.count_after === 'number' && specific(e.proof),
+  intent: artProof, copy: artProof, cro: artProof, copy_edit: artProof, email: artProof, decisions: artProof, diverge: artProof,
+  dataviz: artProof, chart_post: artProof, market_research: artProof, brand_voice: artProof,
+  review: e => typeof e.findings === 'number' && isArtifact(e.artifact), plugin_review: e => typeof e.findings === 'number' && isArtifact(e.artifact),
+  default: e => specific(e.proof) && specific(e.changed),
+}
+function skillMiss(list, roles, register) {
+  return roles.filter(role => {
+    const hits = (list || []).filter(e => e && (e.role === role || (SKILLS[role] && e.skill === SKILLS[role])))
+    const chk = PROOF[role] || PROOF.default
+    return !hits.some(e => chk(e) && (role !== 'voice' || !register || (e.samples || []).some(s => s.register === register)))
+  })
+}
+function withSkills(schema) {
+  if (!schema) return STEP
+  const props = { ...schema.properties, skills_invoked: SKILL_EVIDENCE }
+  return { ...schema, properties: props, required: [...new Set([...(schema.required || []), 'skills_invoked'])] }
+}
+// opts: { label, phase, schema, roles[], register, effort, model }
+// STEP_DEFS keeps each step's prompt and options so the G1 audit can re-run the step at fault (fix loop, not a report)
+const STEP_DEFS = new Map()
+async function step(prompt, opts) {
+  const o = opts || {}
+  STEP_DEFS.set(o.label, { prompt, opts: o })
+  const roles = need(...(o.roles || []))
+  const note = roles.length ? `
+REQUIRED SKILLS for this step (G1): ${roles.map(r => `${r} = ${sk(r)}`).join('; ')}. Invoke each with the Skill tool and return one skills_invoked entry per role with its proof fields: ${roles.map(r => `${r}: ${PROOF_HINT[r] || PROOF_HINT.default}`).join('; ')}.${o.register ? ` Voice samples must include the "${o.register}" register.` : ''} Proof is checked mechanically: "changed" and "proof" must name the concrete change (what, where, how many; at least five distinct words, never "ran the skill" or "applied fixes"); every artifact is an absolute path to a file you wrote in THIS step under ${RUN} (or a URL), and the self-audit checks it exists and is newer than the run start.` : ''
+  const ao = { label: o.label, phase: o.phase, schema: withSkills(o.schema) }
+  if (o.effort) ao.effort = o.effort
+  if (o.model) ao.model = o.model
+  let r = await agent(prompt + note, ao)
+  let miss = r ? skillMiss(r.skills_invoked, roles, o.register) : roles
+  if (!r || miss.length) {
+    log(`G1: ${o.label} ${r ? `has no proof for ${miss.join(', ')}` : 'returned nothing'}; rerunning the step`)
+    const again = await agent(`${prompt}${note}
+RERUN (G1): the previous run of this step ${r ? `did not invoke ${miss.join(', ')} with the required proof` : 'returned nothing'}. Do the whole step again, invoking every required skill through the Skill tool.`, { ...ao, label: `${o.label}:rerun` })
+    if (again) { r = again; miss = skillMiss(r.skills_invoked, roles, o.register) }
+  }
+  if (!r) { GAPS.push({ kind: 'step', where: o.label, severity: 'high', detail: 'the step returned nothing twice' }); return null }
+  ;(r.skills_invoked || []).forEach(e => SKILL_LOG.push({ ...e, step: o.label, phase: o.phase || '' }))
+  if (miss.length) GAPS.push({ kind: 'skill', where: o.label, severity: 'high', detail: `no proof for ${miss.join(', ')} after a rerun` })
+  return r
+}
+
+// ---- concurrency: browser-heavy fan-outs never exceed the profile cap; a busy machine drops to one at a time ----
+async function limit(thunks, n) {
+  const out = new Array(thunks.length).fill(null)
+  let next = 0
+  const worker = async () => {
+    while (next < thunks.length) {
+      const k = next++
+      try { out[k] = await thunks[k]() } catch (e) { out[k] = null }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(n, thunks.length)) }, worker))
+  return out
+}
+const LOAD_PROMPT = label => `LOAD CHECK before "${label}". Read-only. Run: uptime; sysctl -n hw.ncpu (or nproc); pgrep -fc "chrom(e|ium).*--headless"; count running workflow runs if you can see them (workflows_running, this one included); count running test suites and test containers (pytest, jest, vitest, playwright, docker compose run or exec of a test command) as test_suites_running. ok=false when load per CPU > 1.5, headless browsers >= ${BROWSER_CAP}, workflows_running > ${WORKFLOW_CAP}, or memory pressure is high.`
+async function fan(thunks, label, phaseName) {
+  if (thunks.length <= 1) return limit(thunks, 1)
+  const ld = await agent(LOAD_PROMPT(label), { label: `load:${label}`, phase: phaseName, schema: LOAD, effort: 'low' })
+  const n = (ld && ld.ok) ? Math.min(FANOUT, Math.max(1, BROWSER_CAP - (ld.browsers_running || 0))) : 1
+  if (!ld || !ld.ok) log(`machine busy before ${label} (${ld ? ld.detail : 'no load reading'}): running one at a time`)
+  return limit(thunks, n)
+}
+// per-repo work that runs test suites (builders, code fixers): one suite per repo, at most SUITES_TOTAL at once (#87)
+async function suiteFan(thunks, label, phaseName) {
+  if (thunks.length <= 1) return limit(thunks, 1)
+  const ld = await agent(LOAD_PROMPT(label), { label: `load:${label}`, phase: phaseName, schema: LOAD, effort: 'low' })
+  const free = SUITES_TOTAL - ((ld && ld.test_suites_running) || 0)
+  const n = (ld && ld.ok) ? Math.max(1, Math.min(SUITES_TOTAL, free)) : 1
+  log(`${label}: ${thunks.length} repo task(s), ${n} at a time (test suites cap ${SUITES_TOTAL}, ${ld ? ld.test_suites_running || 0 : '?'} running)`)
+  return limit(thunks, n)
+}
+
+// ---- lens library (gates.md "Judge lens prompts"); roles = skills the lens must prove; require = fields that
+// must be truthy; measures = named hard measures that must be reported ok ----
+const LENS = {
+  owner: { key: 'owner-rubric', who: `the owner's proxy. Read the owner rubric, anti-exemplars and calibration notes in ${PROFILE} (verbatim owner quotes) and ${RUN}/prior-rejections.md. Be harsh: score 9+ only if the owner would say "ship it" on first look. Quote the rubric item behind each finding. The rubric wins conflicts with other lenses.` },
+  cold: { key: 'cold-reader', who: `a real member of the audience reading cold, with zero context, from the rendered output only (screenshots, the rendered email, the page). Do not read the brief or the code. Answer the 5-second question in ${RUN}/brief.md, list every unclear word and anything you had to hunt for. pass=true only if the key question is answered with zero unclear words and nothing hunted for.` },
+  evidence: { key: 'evidence', who: `the function and evidence auditor. Trace every number and claim to its source (${RUN}/facts.json, live data, code). Check that every screen state matches what the real system does and outputs, not hand-written stand-ins. Check the premise against ${RUN}/ask.md and the decided items in ${RUN}/rules.md every round. Check attributions cite a source.` },
+  craft: { key: 'craft', roles: ['craft', 'polish'], require: ['beats_exemplars', 'beats_today', 'wins_on', 'side_by_side'], who: `a principal product designer. Invoke ${sk('craft')} (critique mode) and ${sk('polish')}. Make a side-by-side of the result against the closest exemplar in ${RUN}/exemplars/ and today's version in ${RUN}/shots/before/ with node ${TOOLS}/annotate.mjs --sbs, save it under ${RUN}/review/sbs/ and put its path in side_by_side. Set beats_exemplars and beats_today true only if the result clearly wins, and name the dimension in wins_on. Check the brand sheet, the signature elements of the existing UI, the core bans and the profile bans.` },
+  intent: { key: 'intent', roles: ['intent_evaluate', 'inclusion'], who: `a UX and inclusion reviewer. Invoke ${sk('intent_evaluate')} and ${sk('inclusion')}: every state (empty, error, loading, edge, signed out, phone), WCAG 2.2, dark patterns, placement and naming against the brief.` },
+  copy: { key: 'copy-cro', roles: ['copy', 'cro'], who: `a conversion copywriter. Invoke ${sk('copy')} and ${sk('cro')}: one primary action, every line has a job (orient, prove, de-risk, answer an objection, drive the click), zero-context reader, word budget. Put exact replacement copy in each fix.` },
+  domain: { key: 'domain', who: `a domain expert for this system (money, statistics, fraud, the business mechanic). Check the domain model in ${RUN}/brief.md and ${RUN}/ground-truth/domain.md against how it really works today, with sources (code paths, threads, merged work). A mock or plan built on a mechanic that does not work that way is a high finding.` },
+  goal: { key: 'goal-fidelity', who: `the goal-fidelity judge. Re-read ${RUN}/ask.md now. Score how well the work serves the goal in the owner's words and the decision it informs, on the surface and audience the owner named. Flag any drift toward a different, safer or smaller goal, a different surface, or a different framing as a high finding.` },
+  market: { key: 'market-evidence', roles: ['market_research'], who: `the market-evidence lens (owner rubric: "do you have great examples of market leaders doing that?"). Invoke ${sk('market_research')}. List every change to a UX norm in the work (placement, flow, pattern, naming, a new step). For each, find market-leader examples doing the same thing, with links or captures saved to ${RUN}/review/market/. A norm change with no example is a high finding.` },
+  readability: { key: 'readability', measures: ['words_total', 'first_screen_words', 'phone_screens', 'lint_hits', 'numbers_without_proof', 'agent_dates', 'event_date_mismatches'], who: `the readability auditor (G5 hard measures). Use the visible text saved next to each final render by ${TOOLS}/shoot.mjs (*.txt and *.firstscreen.txt; shoot the final pages yourself if they are missing). Run python3 ${TOOLS}/text-audit.py words on them and ${LINT} on the deliverable. Run ${DATES} on the deliverable, ${RUN}/brief.md and any plan, phase list or decision card text: every calendar date must be owner-set, stakeholder-set or measured in ${RUN}/facts.json; an agent-estimated date is a hit even when it looks reasonable. A date that was in the page before this run passes only through a backup intake recorded in ${RUN}/facts.intake-manifest.json (any later backup passes nothing). You cannot tell an owner's date from an agent's, so never back up, snapshot or edit ${RUN}/facts.json to make a date pass: count every flagged date in agent_dates and raise it as a finding quoting its line; the fixer replaces an agent date with the phase and its done_when, and restores an owner date from its source, never deletes it. Freeze and deadline dates: run python3 ${TOOLS}/date-check.py events ${FREEZE} <the deliverable and every post text> and python3 ${TOOLS}/date-check.py weekdays <the same files>; report event_date_mismatches as the sum of both mismatch counts (#80: "the Thursday freeze" when the owner said Friday 11/20). Phone screens: run python3 ${TOOLS}/text-audit.py screens <the final pages' 390 *.meta.json from shoot.mjs> --brief ${RUN}/brief.md --before ${RUN}/shots/before --profile ${PROFILE} --max ${PHONE_MAX} (exit 2 means the brief has no "Phone screens: N" budget; exit 1 also when the budget itself is over its cap, today's count or ${PHONE_MAX}, with no owner OK given after the run started: both are high findings, never a pass). Report measures: words_total (limit: the "Word budget: N" line in ${RUN}/brief.md, which the gate reads itself with text-audit.py brief-limits; give the before count from ${RUN}/shots/before/), first_screen_words (limit ${FIRST_SCREEN}; the first screen must also answer the 5-second question), phone_screens (value: the most phone screens any final page takes at 390; limit: the brief's budget; cmd: the screens command, which must exit 0), lint_hits (limit 0), numbers_without_proof (limit 0), agent_dates (limit 0; phases with done_when replace estimated dates, and an owner-set date is never removed to make this pass), event_date_mismatches (limit 0). Each miss is a high finding; any new term needs a one-line plain explanation.` },
+  context: { key: 'real-context', measures: ['rendered_in_real_page', 'surrounding_missing', 'added_height_measured', 'real_data', 'desktop_first'], who: `the real-context auditor (G2). Every option and the final render must sit INSIDE the real page with its real surrounding content (for example the buy box, header, nav and neighbouring sections), real data, desktop 1440 first. Run python3 ${TOOLS}/context-check.py on every meta.json of the work under review (${RUN}/designs/*/meta.json) --out ${RUN}/review/context.json, then open the PNGs it lists and confirm with your own eyes that the meta is true: a gray or blank stand-in page, a "product media" placeholder, a missing buy box, invented numbers or a phone-only mock is a high finding even when the meta says otherwise. Report measures rendered_in_real_page (1 or 0, ok only at 1), surrounding_missing (limit 0), added_height_measured (1 or 0), real_data (1 or 0), desktop_first (1 or 0), each with the cmd.` },
+  complianceVisual: { key: 'compliance-visual', measures: ['intrusive_fixes'], who: `the visual compliance judge (#70). Every compliance, legal or disclosure finding fixed in this run is listed in ${RUN}/ledger.json with kind "compliance". For each, open the rendered page at 1440 and 390 (shoot it with node ${TOOLS}/shoot.mjs if no fresh render exists) and judge the fix as a designer: is it the least intrusive design the rule allows (a disclosure one click away, a short line in the existing style, a tooltip), or did it add a wall of inline text, fear words or extra height? Name the rule that requires it. Report measure intrusive_fixes (limit 0); each intrusive fix is a high finding with a less intrusive compliant alternative in fix.` },
+  brand: { key: 'brand-g3', require: ANTI.length ? ['token_diff', 'side_by_side', 'anti_side_by_side'] : ['token_diff', 'side_by_side'], measures: ['off_palette', 'banned_hits', 'signature_lost'], who: `the brand, bans and anti-exemplar auditor (G3). (1) Run python3 ${TOOLS}/brand-check.py --brand ${RUN}/ground-truth/brand.md --profile ${PROFILE} --out ${RUN}/review/g3/token-diff.json on the final HTML, CSS and PNGs; put the path in token_diff. (2) For every signature element in ${RUN}/ground-truth/signature.md, set kept true or false and build one side-by-side, today vs new, with node ${TOOLS}/annotate.mjs --sbs into ${RUN}/review/g3/signature-sbs.png (side_by_side). (3) ${ANTI.length ? `Pick the nearest anti-exemplar from these real captures (open each; never draw or invent one): ${JSON.stringify(ANTI)}. Make a side-by-side of it with the result with node ${TOOLS}/annotate.mjs --sbs into ${RUN}/review/g3/anti-sbs.png (anti_side_by_side) and say plainly whether the result resembles it.` : 'The profile has no anti-exemplar captures, so there is no anti-exemplar side-by-side this run (leave anti_side_by_side empty; never make up a comparison); still check the text gallery in the profile.'} Report measures off_palette (limit 0 unless the brief has the line "Off-palette colors allowed: N"; the gate reads it from the brief itself), banned_hits (limit 0), signature_lost (limit 0: a signature element the touch-list changes is kept=true with a note). A beige, cream or warm-paper surface, a banned font or trope, or resemblance to an anti-exemplar is a high finding.` },
+}
+const VERIFY = {
+  coverage: { key: 'coverage', measures: ['open_items'], who: `the coverage auditor (G8). Every item and surface in ${RUN}/scope.json must be built and verified, or its cut must quote the owner's OK word for word from an owner block of ${RUN}/ask.md or an owner answer in ${RUN}/answers.json given after the cut was proposed, with proposed_at (ISO) or card on the item (coverage.py fails a paraphrased or invented ok_quote, the original ask, a reading, a stakeholder line and an OK older than the proposal). Update each item's status, then run python3 ${TOOLS}/coverage.py ${RUN}/scope.json --out ${RUN}/review/coverage.json --html ${RUN}/review/coverage.html and report measure open_items (limit 0). Any "not done" item is a high finding.` },
+  nothingLost: { key: 'nothing-lost', measures: ['missing_headings', 'missing_protected', 'missing_backup_dates', 'open_constraints', 'protected_rows_lost'], who: `the touch-scope and nothing-lost auditor (G0, G10). Only touch-list items in ${RUN}/brief.md changed. Compare the backup in ${RUN}/backup/ (or the before capture's *.outline.json in ${RUN}/shots/before/) with the final: python3 ${TOOLS}/text-audit.py headings <before> <after> must exit 0 (it exits 2 when it finds no headings; then use the .html or .outline.json, never a bare .txt). Run python3 ${TOOLS}/text-audit.py protected ${RUN}/facts.json <every deliverable>, python3 ${TOOLS}/text-audit.py kept-dates --facts ${RUN}/facts.json <every deliverable> (every date that was in the trusted pre-run backup is still there, unless a facts.json row says changed_with_ok with the owner's quoted OK given after its proposed_at; exit 2 means no trusted backup exists: report 0 with that cmd only when nothing existed before this run, otherwise the missing backup is a high finding), python3 ${TOOLS}/text-audit.py facts-guard ${RUN}/facts.json (every protected row in the intake baseline ${RUN}/facts.baseline.json is still in facts.json with its value, or changed or removed with the owner's quoted OK; report its count as protected_rows_lost, and exit 2, no baseline, counts as 1) and python3 ${TOOLS}/constraints-check.py ${RUN}/constraints.json (a changed_with_ok must quote an owner block of ${RUN}/ask.md or an owner answer in ${RUN}/answers.json given after its proposed_at). A constraint of kind "reference" (copy this exactly) is met only with element-level proof: run python3 ${TOOLS}/parity-check.py elements <the referenced artifact> <the deliverable> --out ${RUN}/review/parity-<constraint id>.json and set its parity_report to that path. Report measures missing_headings, missing_protected, missing_backup_dates, open_constraints and protected_rows_lost (all limit 0). Protected content (approved or praised) must still be there; a deleted owner date is restored, never reported as fixed.` },
+  render: { key: 'render-lint', measures: ['render_lint_hits', 'tall_images'], who: `the screenshot hygiene and render-lint auditor (G11). Run node ${TOOLS}/render-lint.mjs on every final page or render at 1440 and 390 (light and dark when themed) and node ${TOOLS}/render-lint.mjs --pngs ${RUN}; open every PNG under ${RUN}. Check: callouts numbered, burned in, viewer-only (no process, version, ticket or code names); looks like prod; redaction per the profile; crop and object-fit; no overflow; clean wrapping of dates, prices and bullets; no horizontal scroll at 390; aspect ratios match source images; layout shift 0. Run ${LINT} on the shipped text. Report measures render_lint_hits (limit 0) and tall_images (images over 8000 px sent as files, limit 0).` },
+  provenance: { key: 'image-provenance', measures: ['banned_model_hits', 'unlogged_images'], who: `the image provenance auditor. Run python3 ${TOOLS}/provenance-check.py ${PROVENANCE} --banned ${BANNED_MODELS.join(',') || 'none'} --scan ${RUN}/art --out ${RUN}/review/provenance.json. Every generated image must have an entry (model, provider, provider-reported cost) and no banned model may appear. Open a sample of the images to confirm they match their entries. Report measures banned_model_hits (limit 0) and unlogged_images (limit 0). A banned model or an unlogged generated image in a deliverable is a high finding: regenerate it with a profile model.` },
+  // G9: the approved mock and the build side by side, one labeled image per width; the image is required evidence
+  mockVsBuild: (mock, built) => ({ key: 'mock-vs-build', require: ['side_by_side'], measures: ['missing_elements', 'unsourced_differences'], who: `the mock-vs-build auditor (G9). Capture ${built} at 1440 and 390 with node ${TOOLS}/shoot.mjs, then put each capture next to the matching screen of the approved mock ${mock} in ONE labeled image per width: node ${TOOLS}/annotate.mjs --sbs <mock png> <build png> --labels "Approved mock|Built" --out ${RUN}/review/g9/mock-vs-build-<width>.png. Put the 1440 image path in side_by_side (a .png you made this round) and open both images at full size. Mark every element of the mock as match, intentional (with the later decision quoted from ${RUN}/ask.md, ${RUN}/answers.json or ${RUN}/rules.md) or missing, in ${RUN}/review/g9/mock-vs-build.json. Report missing_elements (limit 0) and unsourced_differences (intentional with no quoted source; limit 0). A missing element is a high finding and blocks merge and flags.` }),
+  facts: { key: 'evidence-final', who: `the final evidence auditor (G6). Every number and claim in the deliverables is traced in ${RUN}/facts.json; attributions cite a source or say "unverified"; negative claims list sources tried and passed a fair test; forecasts are net of churn, use gross profit and subtract discount cost; denominators match the question; numbers agree across pages.` },
+}
+
+// ---- S0 history pass, premise check, answers, deadline triggers ----
+async function intake() {
+  phase('Intake')
+  const r = await agent(`${CTX}
+STEP S0: read-only history pass and premise check. The orchestrator already saved ${RUN}/ask.md and may have started ${RUN}/constraints.json.
+0. If ${STARTED} does not exist, create it now (an empty file; its time marks the run start for the skill-proof, owner-OK and backup checks). Never touch, recreate or delete it if it exists.
+1. Read the decisions ledger, memory dir, project CLAUDE.md files, the profile, recent transcripts (about 3 weeks), team threads and approved mocks that touch this ask, using the history sources the profile lists. List any source you could not reach.
+2. Restate the ask: object, the decision or outcome it serves, audience, surfaces, goal in the owner's words.
+3. Ambiguity: blocking=true ONLY if two readings would build different things, or the source material implies a different object than the literal words; then give the one-line question and the readings. Otherwise choose the best reading and state it in restatement.
+4. Premise: how the trigger and mechanism work today (code, threads, merged work), the value metric, whether this removes the human from the loop or only reshapes their work, and whether it already exists or was already fixed (check merged work and live behavior).
+5. Extract constraints (format instructions, references to copy exactly, stop points, limits, things to keep, things forbidden) with verbatim quotes; agreed scope items with source quotes; facts already set (owner-set dates, prices, approvals: set_by owner or stakeholder and protected=true; measured numbers protected=false); a deadline when the ask or its history names one (ISO time with the owner's time zone, plus the quote); promised handoffs ("X will tell Y"); the threads and artifact links where the requester or stakeholders may add input during the run (channels); items already decided (never ask these again); overlapping open asks on the same system.
+${ANSWERS.length ? `6. Owner answers to earlier decision cards: ${JSON.stringify(ANSWERS)}. Append each, verbatim, to ${RUN}/ask.md as a block headed "## answer | owner | <its at, or now as ISO with the owner's offset> | card <card id>"; write ${RUN}/answers.json as [{card, answer, at}] (keep earlier answers); apply each answer everywhere it touches (constraints.json, scope.json, facts.json as set_by owner and protected, brief.md, the ledger) and mark its card closed. List where you applied each in answers_applied.` : ''}
+7. Freeze windows and deadlines: write ${FREEZE} as [{kind: "freeze" | "deadline", start, end, quote (the owner's or the calendar's words, verbatim), source, weekday_start?, weekday_end?}] from the profile's freeze calendar, ${RUN}/ask.md, ${RUN}/rules.md and the threads you read ([] when there are none). Every track's deliverables and posts are checked against it (date-check.py events).
+Write or merge: ${RUN}/rules.md (standing rules that bind this run), ${RUN}/constraints.json (status open on new items), ${RUN}/scope.json, ${RUN}/facts.json and ${RUN}/prior-rejections.md (the owner's earlier rejection text for this surface, verbatim). Never drop lines the orchestrator wrote. Every facts.json row an owner set carries quote: the owner's words holding the value, verbatim and nothing added (from the ask, an owner block or an answer). If this run redoes existing pages, templates or files and ${RUN}/backup/manifest.json does not list them yet, back them up now, before the baseline: python3 ${TOOLS}/text-audit.py snapshot <files> --out ${RUN}/backup --facts ${RUN}/facts.json (add --base <base branch> for files in a git repo). This is the last moment: once the baseline exists, snapshot --facts is refused and only the backups recorded now count as the owner's page. Then run python3 ${TOOLS}/text-audit.py facts-baseline ${RUN}/facts.json: it records the rows in ${RUN}/facts.baseline.json (append-only; later calls add only rows whose quote is the owner's words holding their date) and the trusted backups in ${RUN}/facts.intake-manifest.json, and the self-audit fails if a protected row later disappears or changes without the owner's OK. Return baseline_rows, baseline_sha256, intake_manifest_rows, intake_manifest_sha256 and started_at exactly as it prints them (the orchestrator keeps them: a baseline or intake manifest that later shrinks or changes, or a ${STARTED} whose time changes, fails the run). Edit nothing outside ${RUN}.`, { label: 'intake:history+premise', phase: 'Intake', schema: INTAKE })
+  if (!r) throw new Error('gauntlet: the intake agent returned nothing; re-run before building on an unchecked premise')
+  if (Number.isInteger(r.baseline_rows) && r.baseline_rows >= 0 && /^[0-9a-f]{64}$/.test(String(r.baseline_sha256 || ''))) BASELINE = { rows: r.baseline_rows, sha: r.baseline_sha256 }
+  else GAPS.push({ kind: 'facts', where: 'intake', severity: 'high', detail: `intake returned no usable facts baseline fingerprint (baseline_rows ${JSON.stringify(r.baseline_rows)}, baseline_sha256 ${JSON.stringify(r.baseline_sha256)}): the baseline cannot be checked for tampering` })
+  // the intake manifest (the only backups that count as the owner's page) and the run start, kept here so neither can be
+  // changed later from disk: touch -t on a page, rm + touch .started, or a re-made manifest (F33)
+  if (Number.isInteger(r.intake_manifest_rows) && r.intake_manifest_rows >= 0 && /^[0-9a-f]{64}$/.test(String(r.intake_manifest_sha256 || ''))) INTAKE_MANIFEST = { rows: r.intake_manifest_rows, sha: r.intake_manifest_sha256 }
+  else GAPS.push({ kind: 'facts', where: 'intake', severity: 'high', detail: `intake returned no usable intake manifest fingerprint (intake_manifest_rows ${JSON.stringify(r.intake_manifest_rows)}, intake_manifest_sha256 ${JSON.stringify(r.intake_manifest_sha256)}): backups of the owner's page cannot be checked for tampering` })
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}[+-]\d{2}:\d{2}$/.test(String(r.started_at || ''))) STARTED_AT = r.started_at
+  else GAPS.push({ kind: 'facts', where: 'intake', severity: 'high', detail: `intake returned no usable run start (started_at ${JSON.stringify(r.started_at)}): a later change to ${STARTED} cannot be caught` })
+  log(`reading: ${r.restatement}`)
+  if (r.sources_unreachable && r.sources_unreachable.length) log(`history sources not reached: ${r.sources_unreachable.join(', ')}`)
+  if (ANSWERS.length && (!r.answers_applied || r.answers_applied.length < ANSWERS.length)) GAPS.push({ kind: 'answers', where: 'intake', severity: 'high', detail: `only ${(r.answers_applied || []).length} of ${ANSWERS.length} owner answers were applied` })
+  if (r.deadline && r.deadline.iso) {
+    const t = await agent(`${CTX}
+DEADLINE TRIGGERS (G13). The ask has a dated deadline: ${r.deadline.iso} ("${r.deadline.quote}"). Create, in the tracker ${PROFILE} names (tracker.register), a trigger at T-3h and a go/no-go at T-90 minutes that checks CI, review findings, the kill switch and the deploy slot, each with a done_when. Never move or reinterpret the date. Return what you created with tracker ids.`, { label: 'intake:deadline-triggers', phase: 'Intake', schema: TRIGGERS })
+    const kinds = new Set(((t && t.created) || []).filter(c => has(c.tracker_id)).map(c => c.kind))
+    if (!kinds.has('t-3h') || !kinds.has('t-90')) GAPS.push({ kind: 'deadline', where: 'intake', severity: 'high', detail: `deadline ${r.deadline.iso} lacks ${['t-3h', 't-90'].filter(k => !kinds.has(k)).join(' and ')} trigger(s)` })
+  }
+  return r
+}
+
+// ---- stakeholder channels: fold new input into ask.md; material input stops the run for steering ----
+async function channelCheck(it, phaseName) {
+  const chans = [...new Set([...((it && it.channels) || []), ...(Array.isArray(A.channels) ? A.channels : [])])]
+  if (!chans.length) return null
+  const c = await agent(`${CTX}
+CHANNEL CHECK (${phaseName}). Read these threads and artifact comment streams for input added since the run started (compare with ${RUN}/ask.md): ${chans.join(', ')}. Append every new owner or stakeholder message to ${RUN}/ask.md verbatim, each as its own block headed "## follow-up | owner | <message time, ISO with offset> | <link>" (or "stakeholder (<name>)" for anyone else; never mark a stakeholder or an agent as owner). material=true when it changes the object, scope, surface, a constraint or a fact the run relies on. Read-only elsewhere.`, { label: `channels:${phaseName}`, phase: phaseName, schema: CHAN, effort: 'low' })
+  const mat = ((c && c.new_items) || []).filter(x => x.material)
+  if (!mat.length) return null
+  log(`new material input in ${phaseName}: steer before going on`)
+  return { status: 'STEER', new_input: mat, runDir: RUN, next: 'New owner or stakeholder input changes the work. It is in ask.md. Edit workflow.js in the run folder if the steps change, then re-invoke with resumeFromRunId.' }
+}
+
+// ---- paid steps: state the measured cost first; run only inside the cap or with the owner's OK ----
+async function costGate(label, what, phaseName) {
+  const est = await agent(`${CTX}
+COST ESTIMATE before a paid step (${what}). Read-only: generate nothing. Use the provider's own pricing or the last provider-reported cost in this run folder or the profile; units, cost per unit and total. Write ${RUN}/cost/${label}.json.`, { label: `cost:${label}`, phase: phaseName, schema: COST, effort: 'low' })
+  const total = est ? est.total_usd : null
+  const okd = A.costOk === true || (Array.isArray(A.costOk) && A.costOk.includes(label))
+  const inCap = SPEND_CAP !== null && total !== null && SPENT_USD + total <= SPEND_CAP
+  log(`cost before ${label}: ${total === null ? 'unknown' : `$${total.toFixed(2)}`} (${est ? est.basis : 'no estimate'})${SPEND_CAP !== null ? `; cap $${SPEND_CAP}, spent $${SPENT_USD.toFixed(2)}` : ''}`)
+  if (okd || inCap) { SPENT_USD += total || 0; return null }
+  return { status: 'AWAITING_COST_OK', step: label, cost: est, runDir: RUN, next: `Tell the owner the cost of "${label}" ($${total === null ? '?' : total.toFixed(2)}, ${est ? est.basis : 'no estimate'}). On OK, re-invoke with resumeFromRunId and costOk: ["${label}"] (or a budgetUsd that covers it).` }
+}
+
+// ---- G4 calibration: the profile's accepted/rejected set, scored blind; checked here, not by the agent ----
+async function calibrate(lenses, phaseName = 'Judge') {
+  if (A.calibrate === false) { OWNER_PICK = OWNER_PICK || 'calibration skipped by args'; log('calibration skipped by args: the owner picks'); return new Set(lenses.map(l => l.key)) }
+  const set = A.calibration ? JSON.stringify(A.calibration) : `the calibration set in ${PROFILE}`
+  const res = await fan(lenses.map(l => () => agent(`${CTX}
+CALIBRATION for lens ${l.key}. You are ${l.who}
+Calibration set: ${set}. For each artifact: resolve its path (exists=false when the file is missing; never substitute another file), open it at full size, and score it 0-10 blind to its label as if it were the work under review. Return every item with its expected label. Read-only.`, { label: `calibrate:${l.key}`, phase: phaseName, schema: CALIB })), 'calibration', phaseName)
+  const advisory = new Set()
+  res.forEach((c, i) => {
+    const key = lenses[i].key
+    const items = ((c && c.items) || []).filter(x => x.exists && typeof x.score === 'number')
+    const acc = items.filter(x => x.expected === 'accepted'), rej = items.filter(x => x.expected === 'rejected')
+    if (acc.length < 2 || rej.length < 2) { advisory.add(key); log(`calibration: ${key} has ${acc.length} accepted and ${rej.length} rejected artifacts on disk (need 2 and 2); its scores are advisory and the owner picks`); return }
+    const ok = Math.min(...acc.map(x => x.score)) > Math.max(...rej.map(x => x.score))
+    if (!ok) { advisory.add(key); log(`calibration: ${key} misranked the set; its scores are advisory and the owner picks`) }
+  })
+  if (advisory.has(LENS.owner.key)) OWNER_PICK = 'the owner-rubric lens is uncalibrated or misranked the calibration set'
+  return advisory
+}
+
+// ---- S4 judge panel over options: tally, winner, grafts, tie detection ----
+async function judgePanel(options, judges, phaseName, advisory) {
+  const res = (await fan(judges.map(j => () => step(`${CTX}
+JUDGE. You are ${j.who}
+Read ${RUN}/ask.md, ${RUN}/constraints.json, ${RUN}/prior-rejections.md and ${RUN}/brief.md first. Judge each option IN CONTEXT (the whole page or the whole message at real size), never an isolated component. Open every image.
+Options:
+${options.map(o => `- ${o.key}: ${o.where}`).join('\n')}
+Score every option 0-10 against the brief, the exemplars and today's version. Name the best, its must-fix list, and grafts worth taking from the others. Read-only.`, { label: `judge:${j.key}`, phase: phaseName, schema: PANEL, roles: j.roles || [] })), 'judge', phaseName))
+    .map((p, i) => p ? { ...p, lensKey: judges[i].key } : null).filter(Boolean)
+  const counted = res.filter(p => !(advisory && advisory.has(p.lensKey)))
+  const basis = counted.length ? counted : res
+  const tally = {}
+  basis.forEach(p => p.scores.forEach(s => { tally[s.option] = (tally[s.option] || 0) + s.score }))
+  const ranked = Object.entries(tally).map(([k, v]) => [k, v / Math.max(1, basis.length)]).sort((a, b) => b[1] - a[1])
+  const close = ranked.length > 1 && (ranked[0][1] - ranked[1][1]) <= 0.5
+  log(`panel: ${ranked.map(([k, v]) => `${k}=${v.toFixed(2)}`).join(' ')}${close ? ' (top two within 0.5: decision card with a default)' : ''}${counted.length ? '' : ' (every lens advisory)'}`)
+  return { res, ranked, winner: ranked.length ? ranked[0][0] : (options[0] && options[0].key), close, advisoryOnly: !counted.length, grafts: res.flatMap(p => p.grafts), mustFix: res.flatMap(p => p.must_fix) }
+}
+
+// ---- S6 bounded fix and re-gate loop (loops.md) ----
+// o: { name, target, lenses[{key, who, roles?, require?, measures?}], minScore, ownerMin, extraPass(xs[{key, v}]) -> bool,
+//      fixers[{key, scope}], fixRoles[], refute, reframe, fixNote, cap, advisory: Set }
+// Hard measures are judged here from value and limit, never from the lens's own ok flag (F5: an agent reported
+// agent_dates 2 with ok:true). Default: the limit is 0 and value must not exceed it. MEASURE_RULES fixes other
+// limits (a lens may fix its own with limits: {name: max}); 'brief' measures take their limit from brief.md, read by
+// text-audit.py brief-limits (never the lens's own limit: F5, words_total {value 2400, limit 2400}); 'min' measures
+// must reach their limit.
+const MEASURE_RULES = {
+  first_screen_words: { max: FIRST_SCREEN }, post_lines: { max: 4 },
+  words_total: { brief: true }, phone_screens: { brief: true, cap: PHONE_MAX }, off_palette: { brief: true }, signature_lost: { max: 0 },
+  rendered_in_real_page: { min: 1 }, added_height_measured: { min: 1 }, real_data: { min: 1 }, desktop_first: { min: 1 },
+  arrived: { min: 1 }, inbox_renders: { min: 4 }, pages_checked: { min: 1, brief: true },
+}
+let BRIEF_LIMITS = null   // {name: number} from text-audit.py brief-limits; a later read may lower a limit, never raise it
+const LIMITS_SCHEMA = { type: 'object', properties: { exit_code: { type: 'number' }, limits: { type: 'object', properties: { words_total: { type: 'number' }, phone_screens: { type: 'number' }, off_palette: { type: 'number' }, pages_checked: { type: 'number' } } }, missing: { type: 'array', items: { type: 'string' } }, cmd: { type: 'string' } }, required: ['exit_code', 'limits', 'missing', 'cmd'] }
+async function briefLimits(tag) {
+  const r = await agent(`${CTX}
+BRIEF LIMITS (F5). Read-only. Run exactly: python3 ${TOOLS}/text-audit.py brief-limits ${RUN}/brief.md --out ${RUN}/review/brief-limits-${tag}.json
+Return its exit code, and limits and missing copied unchanged from the JSON it prints. Change nothing.`, { label: `brief-limits:${tag}`, phase: 'Gate', schema: LIMITS_SCHEMA, effort: 'low' })
+  if (!r) return BRIEF_LIMITS
+  const next = { ...(BRIEF_LIMITS || {}) }
+  Object.entries(r.limits || {}).forEach(([k, v]) => {
+    if (!Number.isFinite(Number(v))) return
+    if (has(next[k]) && Number(v) > next[k]) log(`brief limit ${k} rose from ${next[k]} to ${v} during the run; the gate keeps ${next[k]} (only the owner raises a budget)`)
+    else next[k] = Number(v)
+  })
+  BRIEF_LIMITS = next
+  if ((r.missing || []).length) log(`brief.md sets no ${r.missing.join(', ')} (write the line, e.g. "Word budget: N")`)
+  return BRIEF_LIMITS
+}
+function measureProblem(n, m, limits) {
+  const rule = (limits && has(limits[n])) ? { max: Number(limits[n]) } : (MEASURE_RULES[n] || { max: 0 })
+  const val = Number(m.value)
+  if (m.value === null || m.value === undefined || m.value === '' || !Number.isFinite(val)) return `measure ${n} has no numeric value (${JSON.stringify(m.value)})`
+  let lim = has(rule.min) ? rule.min : rule.max
+  if (rule.brief) {
+    const bl = (BRIEF_LIMITS && has(BRIEF_LIMITS[n])) ? Number(BRIEF_LIMITS[n]) : null
+    if (bl === null && !has(rule.min)) return `measure ${n}=${val}: ${RUN}/brief.md sets no limit for it (text-audit.py brief-limits; write the line, e.g. "Word budget: N"); the lens's own limit (${JSON.stringify(m.limit)}) does not count`
+    lim = bl === null ? rule.min : (has(rule.min) ? Math.max(bl, rule.min) : bl)
+  }
+  if (has(rule.cap) && lim > rule.cap) return `measure ${n} limit ${lim} is over the ceiling ${rule.cap} (only the owner raises it: re-invoke with phoneScreensMax after the owner's quoted OK)`
+  if (has(rule.min) ? val < lim : val > lim) return `measure ${n}=${val} ${has(rule.min) ? `< ${lim}` : `> ${lim}`}`
+  if (m.ok === false) return `measure ${n}=${val}: the lens marked it failed`
+  return null
+}
+function lensProblems(l, v) {
+  const p = []
+  ;(l.require || []).forEach(f => { const x = v[f]; if (x === false || !has(x)) p.push(`${f} missing or false`); else if (/side_by_side$/.test(f) && !(isArtifact(x) && /\.png$/i.test(String(x).trim()))) p.push(`${f} is not a PNG path (${String(x).slice(0, 60)}): make it with annotate.mjs --sbs`) })
+  ;(l.measures || []).forEach(n => { const m = (v.measures || []).find(z => z.name === n); if (!m) p.push(`measure ${n} not reported`); else { const why = measureProblem(n, m, l.limits); if (why) p.push(why) } })
+  return p
+}
+async function gateLoop(o) {
+  const cap = Math.min(CAP, o.cap || CAP)
+  if (o.lenses.some(l => (l.measures || []).some(n => (MEASURE_RULES[n] || {}).brief))) await briefLimits(String(o.name).replace(/\W+/g, '-'))
+  const ledger = new Map()
+  const history = []
+  const advisory = o.advisory || new Set()
+  const isBlocking = f => BLOCK_SEV.includes(f.severity)
+  let best = -Infinity, lastBlocking = Infinity, flat = 0, status = 'BLOCKED', stopReason = 'cap'
+  let complianceFixed = false   // once a compliance finding is fixed, a visual judge joins every later round (#70)
+  for (let round = 1; round <= cap; round++) {
+    const lenses = (complianceFixed && !o.lenses.some(l => l.key === LENS.complianceVisual.key)) ? [...o.lenses, LENS.complianceVisual] : o.lenses
+    const raw = await fan(lenses.map(l => () => step(`${CTX}
+GATE ${o.name} | round ${round} of ${cap} | lens ${l.key}
+You are ${l.who}
+Target: ${o.target}
+Read-only: edit nothing outside ${RUN}/review/. Judge the artifact itself (open the PNGs, load the page, run the code), not notes about it.
+Your earlier findings to re-check on the artifact (one prior_checks entry each; fixed=true only with evidence you saw; a disputed item is resolved when the fixer's evidence holds):
+${JSON.stringify([...ledger.values()].filter(f => f.lens === l.key && ['open', 'pending'].includes(f.status)).map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, fixer_note: f.note || '' })))}
+Raise NEW findings only with evidence (file:line, PNG path, log line or quote), severity from the enum only; set kind "compliance" on legal, regulatory or disclosure findings. Score 0-10.${(l.require || []).length ? ` Required fields: ${l.require.join(', ')}.` : ''}${(l.measures || []).length ? ` Required measures (name, value, limit, ok, cmd): ${l.measures.join(', ')}.` : ''}`, { label: `gate:${o.name}:${l.key}:r${round}`, phase: 'Gate', schema: GATE, roles: l.roles || [] })), `gate:${o.name}:r${round}`, 'Gate')
+    raw.forEach((v, i) => {
+      if (!v) return
+      const lk = lenses[i].key
+      ;(v.prior_checks || []).forEach(c => {
+        const f = ledger.get(c.id)
+        if (!f || f.lens !== lk) return
+        f.status = c.fixed ? (f.disputed ? 'refuted' : 'fixed') : 'open'
+        f.verified_by = `${lk}:r${round}`
+        if (!c.fixed) f.note = `still open: ${c.evidence}`
+      })
+    })
+    const fresh = []
+    raw.forEach((v, i) => {
+      if (!v) return
+      const l = lenses[i]
+      ;(v.findings || []).forEach(f => fresh.push({ ...f, id: `${l.key}-r${round}-${f.id}`, lens: l.key, round, status: 'open' }))
+      // a missing required field or a failed hard measure is a finding, not a note
+      lensProblems(l, v).forEach((p, k) => fresh.push({ id: `${l.key}-r${round}-req${k}`, severity: 'high', where: o.target, evidence: `lens ${l.key} round ${round}`, problem: `hard check failed: ${p}`, fix: 'make the check pass on the artifact itself', lens: l.key, round, status: 'open' }))
+    })
+    if (o.refute && fresh.length) {
+      const vv = await agent(`${CTX}
+SKEPTIC: try hard to REFUTE each finding below by checking the actual artifact or code. real=true only if the problem truly happens as described. Hard-check findings (ids containing "-req") are refuted only by a passing re-run of the named check. Read-only.
+${JSON.stringify(fresh.map(f => ({ id: f.id, severity: f.severity, where: f.where, evidence: f.evidence, problem: f.problem })))}`, { label: `refute:${o.name}:r${round}`, phase: 'Gate', schema: VERDICTS })
+      const vm = new Map(((vv && vv.verdicts) || []).map(x => [x.id, x]))
+      fresh.forEach(f => { const x = vm.get(f.id); if (x && x.real === false) { f.status = 'refuted'; f.verified_by = `skeptic:r${round}`; f.note = x.reason } })
+    }
+    fresh.forEach(f => ledger.set(f.id, f))
+
+    const got = raw.map((v, i) => v ? { key: lenses[i].key, lens: lenses[i], v } : null).filter(Boolean)
+    const scored = got.filter(x => !advisory.has(x.key))
+    const missing = lenses.length - got.length
+    const all = [...ledger.values()]
+    const blockingOpen = all.filter(f => isBlocking(f) && LIVE.includes(f.status))
+    const minScore = scored.length ? Math.min(...scored.map(x => x.v.score)) : 0
+    // the owner bar never drops: an advisory owner proxy still has to clear it, and the owner then picks or approves
+    const hasOwner = o.lenses.some(l => l.key === LENS.owner.key)
+    const ownerX = got.find(x => x.key === LENS.owner.key)
+    const ownerOk = !hasOwner || (!!ownerX && ownerX.v.score >= (o.ownerMin || o.minScore))
+    if (hasOwner && advisory.has(LENS.owner.key)) OWNER_PICK = OWNER_PICK || 'the owner-rubric lens is advisory this run'
+    const reqOk = got.every(x => lensProblems(x.lens, x.v).length === 0)
+    const extraOk = o.extraPass ? o.extraPass(got) : true
+    const count = s => all.filter(f => f.severity === s && LIVE.includes(f.status)).length
+    history.push({ round, minScore, owner: ownerX ? ownerX.v.score : null, blocking: blockingOpen.length, missing, scores: got.map(x => [x.key, x.v.score]) })
+    log(`${o.name} r${round}: min ${minScore}${ownerX ? `, owner ${ownerX.v.score}${advisory.has(LENS.owner.key) ? ' (advisory)' : ''}` : ''}, open c/h/m/l ${['critical', 'high', 'medium', 'low'].map(count).join('/')}${missing ? `, ${missing} lens(es) returned nothing` : ''}`)
+
+    if (missing === 0 && blockingOpen.length === 0 && minScore >= o.minScore && ownerOk && reqOk && extraOk) {
+      status = all.some(f => LIVE.includes(f.status)) ? 'PASS_WITH_RESIDUALS' : 'PASS'
+      stopReason = 'passed'
+      break
+    }
+    const scoreFlat = minScore < o.minScore && (minScore - best) < 0.25
+    const blockFlat = blockingOpen.length > 0 && blockingOpen.length >= lastBlocking
+    flat = (round > 1 && (scoreFlat || blockFlat)) ? flat + 1 : 0
+    best = Math.max(best, minScore)
+    lastBlocking = blockingOpen.length
+    if (flat >= 2) { stopReason = 'plateau'; log(`${o.name}: two flat rounds, stopping with residuals`); break }
+    if (blockingOpen.length > 0 && blockingOpen.every(f => f.status === 'deferred')) { stopReason = 'owner'; log(`${o.name}: every remaining blocker needs an owner decision`); break }
+    if (round === cap) { stopReason = 'cap'; log(`${o.name}: reached the round cap`); break }
+
+    const todo = all.filter(f => ['open', 'pending'].includes(f.status)).sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity])
+    const reasons = []
+    if (minScore < o.minScore) reasons.push(`Scores are below the bar (${minScore} < ${o.minScore}). Weakest lenses: ${scored.filter(x => x.v.score < o.minScore).map(x => `${x.key} ${x.v.score}: ${x.v.summary}`).join(' | ')}`)
+    if (!ownerOk) reasons.push(`The owner-rubric lens is below ${o.ownerMin || o.minScore}: ${ownerX ? ownerX.v.summary : 'it returned nothing'}`)
+    if (!extraOk) reasons.push(`A lens-specific pass condition failed (${o.extraNote || 'see the lens summaries'}): ${got.map(x => `${x.key}: pass=${x.v.pass}, beats_exemplars=${x.v.beats_exemplars}, beats_today=${x.v.beats_today}, excitement=${x.v.excitement}, far_better=${x.v.far_better}; ${x.v.summary}`).join(' | ')}`)
+    const passNote = reasons.join('\n')
+    if (!todo.length && !passNote) continue
+    const mode = flat >= 1 ? 'REFRAME' : 'FIX'
+    const fixers = (o.fixers && o.fixers.length) ? o.fixers : [{ key: 'main', scope: 'the whole artifact' }]
+    const owns = (fx, f) => (f.surface || f.where || '').toLowerCase().includes(fx.key.toLowerCase())
+    const assign = fx => fixers.length === 1 ? todo : todo.filter(f => owns(fx, f) || (fx === fixers[0] && !fixers.some(g => owns(g, f))))
+    const runFixers = GATE_KIND === 'code' ? (t => suiteFan(t, `fix:${o.name}:r${round}`, 'Fix')) : (t => parallel(t))
+    const reports = await runFixers(fixers.map(fx => () => {
+      const mine = assign(fx)
+      if (!mine.length && !passNote) return Promise.resolve(null)
+      return step(`${CTX}
+${mode === 'REFRAME'
+    ? `REFRAME round: the last round was flat. Do not patch. Bring new input and restructure the weakest parts: ${o.reframe || 'real data, a new lens, first principles, the recipient real numbers, an exemplar not yet used'}. Keep everything protected.`
+    : 'FIX round.'}
+You are the ONLY fixer for ${fx.scope}. Fix EVERY finding below; severity only sets the order. Fix the wording and keep the feature; never cut scope, delete protected facts or drop content to make a finding go away. Hard-check findings are fixed only when the named check passes when you re-run it. If a finding is wrong, put it in disputed with evidence. If it truly needs an owner decision, put it in needs_owner with the options.
+Keep every item in ${RUN}/constraints.json. Re-render, open every PNG, and append what you did to ${RUN}/ledger.json.
+${passNote}
+${o.fixNote || ''}
+Findings:
+${JSON.stringify(mine.map(f => ({ id: f.id, severity: f.severity, where: f.where, evidence: f.evidence, problem: f.problem, fix: f.fix })))}`, { label: `fix:${o.name}:${fx.key}:r${round}`, phase: 'Fix', schema: FIXREPORT, roles: o.fixRoles || [] })
+    }))
+    reports.filter(Boolean).forEach(rep => {
+      ;(rep.fixed || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'pending'; f.note = x.how; if (f.kind === 'compliance') complianceFixed = true } })
+      ;(rep.disputed || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'pending'; f.disputed = true; f.note = x.evidence } })
+      ;(rep.needs_owner || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'deferred'; f.note = `${x.why} | options: ${x.options}` } })
+    })
+  }
+  const all = [...ledger.values()]
+  const n = s => all.filter(f => f.status === s).length
+  const counts = { found: all.length, fixed: n('fixed'), refuted: n('refuted'), deferred: n('deferred'), open: n('open') + n('pending') }
+  if (counts.fixed + counts.refuted + counts.deferred + counts.open !== counts.found) throw new Error(`gauntlet: ${o.name} ledger arithmetic broken`)
+  const residuals = all.filter(f => LIVE.includes(f.status))
+  log(`${o.name}: ${status} (${stopReason}) | found ${counts.found} = fixed ${counts.fixed} + refuted ${counts.refuted} + deferred ${counts.deferred} + open ${counts.open}`)
+  return { name: o.name, status, stopReason, rounds: history.length, history, counts, residuals, ledger: all }
+}
+
+// ---- BLOCKED residuals, taste ties and owner picks become decision cards (decision pack) ----
+async function decisionCards(items, why) {
+  if (!items.length) return { cards: [] }
+  const r = await step(`${CTX}
+DECISION CARDS (${why}). For each item below write one concrete card: the question, what happens if yes, your recommended pick, the alternative, real numbers, the metric that matches the question, the source (the owner or a stakeholder with a link; never an agent's unagreed plan), a default that applies if nobody answers, and a deadline (ISO with the time of day, the profile's decision timer from now in the owner's time zone). Card text never carries a calendar date an agent estimated (ship dates, phase dates, "by" dates): use phases with done_when, and only dates already in ${RUN}/facts.json (check with ${DATES} on your card text). At most 3 cards: merge related items, and resolve the rest yourself from ${RUN}/rules.md and the ledger. Build them with ${sk('decisions')} so the owner can answer in place, and return where they live. Answers come back as args.answers [{card, answer, at}] on the next invocation. Append every card to ${RUN}/cards.json as {id, question, items (the scope, constraint or facts ids it proposes), url (the page it asks to share, if any), created_at (the time now, ISO with the owner's offset)}, and set card on each item it proposes: only the owner's answer to that card can approve those items.
+${JSON.stringify(items)}`, { label: `decision-cards:${why.split(/[;:]/)[0].replace(/\W+/g, '-')}`, phase: 'Package', schema: CARDS, roles: ['decisions'] })
+  return r || { cards: [] }
+}
+
+// ---- S8 package: review page; skills.json is written from SKILL_LOG, never from memory ----
+let LAST_PKG = null      // the last package call, so the G1 fix loop can repackage after re-running a step
+async function packageRun(data, extra) {
+  phase('Package')
+  LAST_PKG = { data, extra }
+  return step(`${CTX}
+PACKAGE (references/deliverables.md).
+1. Write ${RUN}/ledger.json and ${RUN}/panel.json from this run data, merging with what is already there. Write ${RUN}/skills.json as EXACTLY run_data.skills plus the entries this package step adds, replacing the earlier file (run_data.skills already holds every entry this run recorded, including entries carried from an earlier invocation; never add, edit or drop an entry by hand; a missing skill is fixed only by rerunning its step). Write ${RUN}/gaps.json from run_data.gaps.
+run_data: ${JSON.stringify({ ...data, skills: SKILL_LOG, gaps: GAPS, owner_pick: OWNER_PICK, spent_usd: SPENT_USD, previews: PREVIEWS })}
+2. Build ONE self-contained ${RUN}/review/index.html (relative images, light and dark tokens, readable on a phone, no markdown report), in this order: a one-line recommendation and the state (${data.status}); before and after of the REAL page or output at 1440 then 390 with numbered callouts burned in (node ${TOOLS}/annotate.mjs), in flow order; every state; judge scores by round and a findings table (finding, severity, status, verified by); the G3 and exemplar side-by-sides; skills invoked per phase with proof (from skills.json); process gaps; the coverage table when one exists; at most 3 decision cards.
+3. Annotate the final screenshots (callouts say only what the viewer sees and what happens next) and copy them to the profile's screenshots root under a topic folder as well as ${RUN}/shots/final/. List every final PNG in final_pngs (absolute paths) so the orchestrator can open each one itself.
+4. Run the voice skill (with its voice key and real samples) and then the humanize skill on every line of prose on the page, and ${LINT} on the page.
+5. Share compliance (G14) before anything can be published: run node ${TOOLS}/publish-check.mjs compliance ${RUN}/review/index.html --out ${RUN}/review/publish-compliance.json and fix until it exits 0 (images PNG, WebP or GIF only; fonts only from the allowed hosts). For EVERY image you convert to another format (for example SVG, JPEG or a screenshot re-encoded to WebP), keep the original and run node ${TOOLS}/publish-check.mjs diff --before <original> --after <converted> --out ${RUN}/review/conversions/<name>.json; a non-zero exit (blanked regions, missing icons, broken images, pixel drift over the threshold) means the conversion lost content: redo it from the original (#113: a conversion blanked the background rings and 8 icons). List every conversion report in files_written.
+${extra || ''}
+Open every PNG you reference. Return the review page path and every file you wrote.`, { label: 'package', phase: 'Package', schema: PKG, roles: ['voice', 'humanize'] })
+}
+
+// ---- S9 follow-through: every open card, handoff and the S10 learn step become tracked tasks ----
+async function followThrough(it, cards, extraHandoffs) {
+  const handoffs = [...((it && it.handoffs) || []), ...(extraHandoffs || [])]
+  const f = await agent(`${CTX}
+FOLLOW-THROUGH (S9, S10). Register in the tracker ${PROFILE} names (tracker.register), each with done_when evidence:
+- the run itself (kind run), done_when its stop point is reached with evidence;
+- every decision card below (kind decision): a nudge at its deadline that applies its default if nobody answers, and records the verdict in the ledger and closes the card: ${JSON.stringify((cards || []).map(c => ({ id: c.id, question: c.question, default: c.default, deadline: c.deadline })))};
+- every promised handoff (kind handoff), done_when the message link: ${JSON.stringify(handoffs)};
+- the learn step (kind learn): when the owner reacts, save the verbatim reaction to the rubric, decisions to the ledger, and fill ${RUN}/outcome.json.
+${DELIVER_MIN ? `- the delivery deadline (kind deliver): read the current time (date) and register a trigger at now + ${DELIVER_MIN} minutes in the owner's time zone, done_when the owner has the deliverable (the review page or decision pack link sent on the profile's delivery surface); if it fires undelivered, it alerts the orchestrator to deliver now. Never let a finished run sit (#113, #76).
+` : ''}Write ${RUN}/outcome.json now with verdict "awaiting_owner", iterations, cost_usd ${SPENT_USD.toFixed(2)}, caught_by_gates and an empty caught_only_by_owner, and ${RUN}/followup.json with every task. Return the tasks with tracker ids.`, { label: 'follow-through', phase: 'Package', schema: FOLLOW, effort: 'low' })
+  const tasks = (f && f.tasks) || []
+  const ids = new Set(tasks.filter(t => has(t.tracker_id)).map(t => `${t.kind}:${t.ref}`))
+  const missingCards = (cards || []).filter(c => !tasks.some(t => t.kind === 'decision' && has(t.tracker_id) && t.ref === c.id))
+  if (missingCards.length) GAPS.push({ kind: 'follow-through', where: 'decision cards', severity: 'high', detail: `no tracked nudge for ${missingCards.map(c => c.id).join(', ')}` })
+  if (tasks.filter(t => t.kind === 'handoff' && has(t.tracker_id)).length < handoffs.length) GAPS.push({ kind: 'follow-through', where: 'handoffs', severity: 'high', detail: `${handoffs.length} handoffs, ${tasks.filter(t => t.kind === 'handoff' && has(t.tracker_id)).length} tracked` })
+  if (!tasks.some(t => t.kind === 'learn' && has(t.tracker_id))) GAPS.push({ kind: 'follow-through', where: 'learn', severity: 'high', detail: 'the S10 learn step is not tracked' })
+  if (DELIVER_MIN && !tasks.some(t => t.kind === 'deliver' && has(t.tracker_id))) GAPS.push({ kind: 'follow-through', where: 'delivery', severity: 'high', detail: `no delivery deadline trigger (${DELIVER_MIN} minutes)` })
+  return { tasks, tracked: ids.size }
+}
+
+// ---- G17 spot-check: random plus known-bad items until a fresh random sample is clean ----
+async function spotCheck(manifest, what, knownBad) {
+  let seen = `${RUN}/review/spot-seen.json`
+  for (let round = 1; round <= 3; round++) {
+    const s = await agent(`${CTX}
+SPOT-CHECK (G17) round ${round}: ${what}. Draw a fresh sample: python3 ${TOOLS}/spot-sample.py ${manifest} --n 12 --seed "${RUN}#${round}" --exclude ${seen}${knownBad ? ` --known-bad ${knownBad}` : ''} --record ${seen}. Open every sampled item at full size and judge it against the brief and the bans. Read-only.`, { label: `spot:${round}`, phase: 'Verify', schema: SPOT })
+    if (!s) { GAPS.push({ kind: 'spot-check', where: what, severity: 'high', detail: 'spot-check returned nothing' }); return { clean: false } }
+    const bad = s.sample.filter(x => !x.ok)
+    log(`spot-check r${round}: ${s.sample.length} sampled, ${bad.length} miss(es)`)
+    if (!bad.length) return { clean: true, rounds: round, sample: s.sample }
+    await step(`${CTX}
+SPOT-CHECK FIX: fix the rule or prompt that produced these misses (not only the items), regenerate the affected items, and record the misses in ${RUN}/review/spot-misses.json. ${JSON.stringify(bad)}`, { label: `spot-fix:${round}`, phase: 'Verify' })
+  }
+  GAPS.push({ kind: 'spot-check', where: what, severity: 'high', detail: 'no clean fresh sample after 3 rounds' })
+  return { clean: false }
+}
+
+// ---- orchestrator-side self-audit before any report (loops.md section 10) ----
+// G1 is a fix loop, not a report: a step whose proof fails on disk is re-run, a required role with no proof anywhere
+// gets a remedy step, the package is rebuilt so skills.json reflects the reruns, and the proof is checked again.
+// Only what survives that fix round becomes a process gap (#14, #43, #89).
+async function skillProofCheck(tag) {
+  return agent(`${CTX}
+SKILL PROOF CHECK (G1${tag ? `, ${tag}` : ''}). Read-only. Run exactly: python3 ${TOOLS}/skill-proof.py ${RUN}/skills.json --since ${STARTED} --run ${RUN} --out ${RUN}/review/skill-proof${tag ? `-${tag}` : ''}.json
+Return its JSON verbatim (ok, checked, problems with step, role, problem). Do not fix anything and do not edit skills.json.`, { label: `audit:skill-proof${tag ? `:${tag}` : ''}`, phase: 'Audit', schema: SKILLCHK, effort: 'low' })
+}
+function dropSkillEntries(label) {
+  for (let i = SKILL_LOG.length - 1; i >= 0; i--) if (SKILL_LOG[i].step === label) SKILL_LOG.splice(i, 1)
+}
+function dropSkillGaps(where) {
+  for (let i = GAPS.length - 1; i >= 0; i--) if (GAPS[i].kind === 'skill' && GAPS[i].where === where) GAPS.splice(i, 1)
+}
+async function g1FixLoop(required, pkg) {
+  const missingRoles = () => need(...required).filter(r => skillMiss(SKILL_LOG, [r]).length)
+  let missing = missingRoles()
+  let sp = await skillProofCheck('')
+  const failing = sp ? [...new Set((sp.problems || []).map(p => p.step))] : []
+  const pkgFailed = failing.includes('package')     // the package step is rebuilt below, not re-run from its old prompt
+  const rerunnable = failing.filter(l => l !== 'package' && STEP_DEFS.has(l))
+  if (!sp || (!missing.length && !rerunnable.length && !pkgFailed)) return { sp, missing, rerun: [], remedied: [] }
+  for (const label of rerunnable) {
+    const d = STEP_DEFS.get(label)
+    const why = sp.problems.filter(p => p.step === label).map(p => `${p.role}: ${p.problem}`).join(' | ')
+    log(`G1 fix: re-running ${label} (${why})`)
+    dropSkillEntries(label)
+    const r = await step(`${d.prompt}
+G1 AUDIT RERUN: the on-disk skill proof for this step failed (${why}). Redo the skill work this step owes on the CURRENT state of the deliverable (never undo later fixes, protected content or constraints), write fresh artifacts under ${RUN} in this step, and return specific proof.`, { ...d.opts, label: `${label}:g1fix` })
+    if (r && !skillMiss(r.skills_invoked, need(...(d.opts.roles || [])), d.opts.register).length) dropSkillGaps(label)
+  }
+  const remedied = []
+  for (const role of missing) {
+    log(`G1 fix: no proof anywhere for "${role}"; running a remedy step`)
+    const r = await step(`${CTX}
+G1 REMEDY (${role}). The run reached its audit with no recorded proof for the required "${role}" role. Invoke ${sk(role)} now on the run's deliverable: ${RUN}/review/index.html and the final work it shows (${JSON.stringify(((pkg && pkg.files_written) || []).slice(0, 20))}); for code roles (simplify, review, plugin_review) the deliverable is the final commit on each batch branch in ${RUN}/build/*-report.json. Apply what it changes within the touch-list in ${RUN}/brief.md, keep protected content and every constraint, re-render anything it changes and open every PNG. Return its proof.`, { label: `g1-remedy:${role}`, phase: 'Audit', roles: [role] })
+    if (r) remedied.push(role)
+  }
+  phase('Audit')
+  if (LAST_PKG) {
+    dropSkillEntries('package')
+    const again = await packageRun(LAST_PKG.data, `${LAST_PKG.extra || ''}
+The G1 audit re-ran ${[...rerunnable, ...remedied.map(r => `g1-remedy:${r}`), ...(pkgFailed ? ['package'] : [])].join(', ')}: rebuild skills.json from run_data.skills, write fresh artifacts for this package step, and show the reruns in the skills section.`)
+    if (again) { if (pkg) Object.assign(pkg, again); if (!skillMiss(again.skills_invoked, need('voice', 'humanize')).length) dropSkillGaps('package') }
+    phase('Audit')
+  }
+  missing = missingRoles()
+  sp = await skillProofCheck('recheck')
+  return { sp, missing, rerun: rerunnable, remedied }
+}
+
+// facts and dates, checked by the scripts and judged here: a lost protected row or a freeze/deadline date that
+// disagrees with ${FREEZE} is a gap the run cannot pass with (#80, #111)
+const DATECHK = { type: 'object', properties: { guard_exit: { type: 'number' }, protected_rows_lost: { type: 'number' }, baseline_rows: { type: 'number' }, baseline_prefix_sha256: { type: 'string' }, events_exit: { type: 'number' }, event_mismatches: { type: 'number' }, event_review: { type: 'number' }, weekdays_exit: { type: 'number' }, weekday_mismatches: { type: 'number' }, intake_manifest_rows: { type: 'string' }, intake_manifest_sha256: { type: 'string' }, started_at: { type: 'string' }, files: { type: 'array', items: { type: 'string' } }, cmds: { type: 'array', items: { type: 'string' } } }, required: ['guard_exit', 'protected_rows_lost', 'baseline_rows', 'baseline_prefix_sha256', 'events_exit', 'event_mismatches', 'event_review', 'weekdays_exit', 'weekday_mismatches', 'intake_manifest_rows', 'intake_manifest_sha256', 'started_at', 'files', 'cmds'] }
+let BASELINE = null   // {rows, sha} of facts.baseline.json as intake left it (#7: rm the baseline, then facts-baseline again)
+let INTAKE_MANIFEST = null   // {rows, sha} of facts.intake-manifest.json as intake left it (F33: backups of the owner's page)
+let STARTED_AT = null   // the run start as intake read it from .started (F33: rm + touch .started, or touch -t, mid-run)
+async function factsAndDatesCheck(deliverables) {
+  const c = await agent(`${CTX}
+FACTS AND DATES CHECK (G6, G10, G13). Read-only. Run exactly, and return each exit code and count from the output:
+1. python3 ${TOOLS}/text-audit.py facts-guard ${RUN}/facts.json${BASELINE ? ` --expect-rows ${BASELINE.rows} --expect-sha ${BASELINE.sha}` : ''}${INTAKE_MANIFEST ? ` --expect-manifest-rows ${INTAKE_MANIFEST.rows} --expect-manifest-sha ${INTAKE_MANIFEST.sha}` : ''}${STARTED_AT ? ` --expect-started ${STARTED_AT}` : ''}  (guard_exit; protected_rows_lost = the number of LOST lines; baseline_rows, baseline_prefix_sha256, intake_manifest_rows, intake_manifest_sha256 and started_at exactly as printed, "" when it prints none)
+2. python3 ${TOOLS}/date-check.py events ${FREEZE} <files> --out ${RUN}/review/date-events.json  (events_exit; event_mismatches; event_review = the number of REVIEW lines)
+3. python3 ${TOOLS}/date-check.py weekdays <files>  (weekdays_exit; weekday_mismatches)
+<files> = ${deliverables}, plus every post or message text saved under ${RUN}/review/posts/ and ${RUN}/drafts/final/. List them in files. Fix nothing.`, { label: 'audit:facts-dates', phase: 'Audit', schema: DATECHK, effort: 'low' })
+  if (!c) { GAPS.push({ kind: 'facts-dates', where: 'self-audit', severity: 'high', detail: 'the facts and dates check returned nothing' }); return null }
+  if (c.guard_exit !== 0 || c.protected_rows_lost > 0) GAPS.push({ kind: 'facts', where: 'facts-guard', severity: 'high', detail: c.guard_exit === 2 ? 'no protected-facts baseline from intake (text-audit.py facts-baseline)' : `${c.protected_rows_lost} protected fact row(s) from the intake baseline were deleted or changed without the owner's OK, or the baseline was rewritten (facts-guard exit ${c.guard_exit})` })
+  // the orchestrator's own copy of the intake fingerprint: the baseline may grow (owner answers), never shrink or change
+  if (!BASELINE) GAPS.push({ kind: 'facts', where: 'facts-baseline', severity: 'high', detail: 'no intake baseline fingerprint to check facts.baseline.json against' })
+  else if (!(Number(c.baseline_rows) >= BASELINE.rows) || c.baseline_prefix_sha256 !== BASELINE.sha) GAPS.push({ kind: 'facts', where: 'facts-baseline', severity: 'high', detail: `facts.baseline.json no longer matches intake: ${c.baseline_rows} row(s) now vs ${BASELINE.rows} at intake, first-rows sha256 ${String(c.baseline_prefix_sha256 || 'none').slice(0, 12)} vs ${BASELINE.sha.slice(0, 12)} (it was removed, shrunk or rewritten)` })
+  // the intake manifest never changes after intake, and neither does the run start (F33)
+  if (!INTAKE_MANIFEST) GAPS.push({ kind: 'facts', where: 'intake-manifest', severity: 'high', detail: 'no intake manifest fingerprint to check facts.intake-manifest.json against' })
+  else if (String(c.intake_manifest_rows) !== String(INTAKE_MANIFEST.rows) || c.intake_manifest_sha256 !== INTAKE_MANIFEST.sha) GAPS.push({ kind: 'facts', where: 'intake-manifest', severity: 'high', detail: `facts.intake-manifest.json no longer matches intake: ${c.intake_manifest_rows} entr(ies) now vs ${INTAKE_MANIFEST.rows}, sha256 ${String(c.intake_manifest_sha256 || 'none').slice(0, 12)} vs ${INTAKE_MANIFEST.sha.slice(0, 12)} (a backup was added, removed or re-made after intake)` })
+  if (!STARTED_AT) GAPS.push({ kind: 'facts', where: 'run-start', severity: 'high', detail: `no run start from intake to check ${STARTED} against` })
+  else if (c.started_at !== STARTED_AT) GAPS.push({ kind: 'facts', where: 'run-start', severity: 'high', detail: `${STARTED} now gives ${c.started_at || 'none'}, not the ${STARTED_AT} intake recorded (it was touched, or removed and made again): every check dated against the run start is void` })
+  if (c.events_exit !== 0 || c.event_mismatches > 0) GAPS.push({ kind: 'dates', where: 'freeze/deadline', severity: 'high', detail: c.events_exit === 2 ? `${FREEZE} is missing` : `${c.event_mismatches} freeze or deadline mention(s) disagree with ${FREEZE} (${RUN}/review/date-events.json)` })
+  if (c.weekdays_exit !== 0 || c.weekday_mismatches > 0) GAPS.push({ kind: 'dates', where: 'weekdays', severity: 'high', detail: `${c.weekday_mismatches} weekday+date statement(s) name the wrong weekday` })
+  if (Number(c.event_review) > 0) GAPS.push({ kind: 'dates', where: 'freeze/deadline review', severity: 'medium', needs_owner: true, detail: `${c.event_review} freeze or deadline mention(s) are unclear (date-check.py events REVIEW in ${RUN}/review/date-events.json): the owner or a person reads them; they are never auto-corrected` })
+  return c
+}
+
+async function selfAudit(required, pkg) {
+  phase('Audit')
+  const g1 = await g1FixLoop(required, pkg)
+  if (g1.missing.length) GAPS.push({ kind: 'skill', where: 'run', severity: 'high', detail: `required roles with no proof anywhere in the run after a remedy step: ${g1.missing.join(', ')}` })
+  const sp = g1.sp
+  if (!sp) GAPS.push({ kind: 'skill', where: 'skill-proof', severity: 'high', detail: 'the skill-proof check returned nothing' })
+  else if (!sp.ok || sp.problems.length) GAPS.push({ kind: 'skill', where: 'skill-proof', severity: 'high', detail: `${sp.problems.length} skill entr${sp.problems.length === 1 ? 'y has' : 'ies have'} no real work behind them after the G1 fix round${g1.rerun.length ? ` (re-ran ${g1.rerun.join(', ')})` : ''}: ${sp.problems.slice(0, 8).map(p => `${p.step}/${p.role}: ${p.problem}`).join(' | ')}` })
+  const deliverables = `${RUN}/review/index.html, ${RUN}/brief.md and ${RUN}/spec.md when present, every .html, .md or .txt file under ${RUN}/drafts/final/ and ${RUN}/review/posts/, and every .html, .md or .txt deliverable in ${JSON.stringify(((pkg && pkg.files_written) || []).filter(f => /\.(html?|md|txt)$/i.test(f)))}`
+  const prompt = `${CTX}
+SELF-AUDIT before anything reaches the owner. Read-only except ${RUN}/review/.
+Check and report each problem:
+- every file the package claims exists on disk: ${JSON.stringify((pkg && pkg.files_written) || [])}; every PNG referenced by ${RUN}/review/index.html and every final_png exists and is a real capture: ${JSON.stringify((pkg && pkg.final_pngs) || [])}; every side_by_side and anti_side_by_side path in ${RUN}/ledger.json and ${RUN}/panel.json exists;
+- ${RUN}/skills.json has exactly ${SKILL_LOG.length} entries recorded by the run plus the package's own (anything else was hand-added: report it);
+- no step was skipped with an excuse; every "not done" list was acted on;
+- protected facts are present in EVERY deliverable, not only the review page: python3 ${TOOLS}/text-audit.py protected ${RUN}/facts.json <each of ${deliverables}> (it also checks baseline rows that were deleted from facts.json), and python3 ${TOOLS}/text-audit.py facts-guard ${RUN}/facts.json exits 0;
+- freeze and deadline dates match ${FREEZE}: python3 ${TOOLS}/date-check.py events ${FREEZE} <each of ${deliverables}> exits 0;
+- no agent-estimated dates: ${DATES} <each of ${deliverables}> exits 0;
+- no internal notes or banned terms: ${LINT} ${RUN}/review/index.html;
+- share compliance (G14): node ${TOOLS}/publish-check.mjs compliance ${RUN}/review/index.html exits 0, and every report in ${RUN}/review/conversions/ says ok;
+- python3 ${TOOLS}/constraints-check.py ${RUN}/constraints.json exits 0;
+- no item marked "needs you" was already decided in ${RUN}/rules.md;
+- scores in the package come from judges, not from agents' self-projections.`
+  // F5: "clean" means no problems listed; an audit's own ok flag never clears a problem it reported
+  const settle = x => { if (!x) return x; const problems = Array.isArray(x.problems) ? x.problems : []; if (x.ok === false && !problems.length) problems.push({ check: 'audit', problem: 'the audit said not ok but listed no problem', fix_needed: 'list the failing checks' }); return { ...x, problems, ok: problems.length === 0 } }
+  let a = settle(await agent(prompt, { label: 'audit', phase: 'Audit', schema: AUDIT }))
+  if (a && !a.ok) {
+    await agent(`${CTX}
+REPAIR the package problems below. Change only what each problem needs; never drop content or protected facts (a missing protected fact is restored, never removed from facts.json); a freeze or deadline MISMATCH is changed to exactly the "expected" value date-check.py events gives for it in ${RUN}/review/date-events.json (copy that names the day before or the last day before a freeze expects start - 1, not the start), never by changing ${FREEZE}; a REVIEW item there is unclear and is never auto-corrected (leave it for the owner); an agent-estimated date is replaced by the phase and its done_when, never by another guessed date; never add or edit skills.json entries (a missing skill is a process gap, not a package problem).
+${JSON.stringify(a.problems)}`, { label: 'audit:repair', phase: 'Audit' })
+    a = settle(await agent(prompt, { label: 'audit:recheck', phase: 'Audit', schema: AUDIT }))
+  }
+  const fd = await factsAndDatesCheck(deliverables)
+  if (!a) GAPS.push({ kind: 'audit', where: 'self-audit', severity: 'high', detail: 'the self-audit returned nothing' })
+  else if (a.problems.length) GAPS.push({ kind: 'audit', where: 'self-audit', severity: 'high', detail: `${a.problems.length} problem(s) left after repair: ${a.problems.map(p => p.problem).join(' | ')}` })
+  return { ...(a || {}), facts_dates: fd, g1: { rerun: g1.rerun, remedied: g1.remedied, missing: g1.missing } }
+}
+
+// ---- milestone previews (S4 winner, S6 PASS, S9 live): gated pieces only, labeled PREVIEW, owner only (#12, #76, #88) ----
+const PREVIEWS = []
+async function milestonePreview(milestone, pieces, stillChecking) {
+  const slug = milestone.toLowerCase().replace(/\W+/g, '-')
+  const r = await agent(`${CTX}
+MILESTONE PREVIEW (${milestone}). Send the OWNER ONLY a short preview whose first line is "PREVIEW: ${milestone}", on the owner channel or delivery surface ${PROFILE} names (for example the owner's self-DM), showing ONLY these pieces, each of which already passed its gate: ${JSON.stringify(pieces)}. Add one line on what is still being checked: ${stillChecking}. Never include ungated drafts, options, mocks or analysis; never send to stakeholders, threads or channels; no internal notes; images carry burned-in callouts. If the profile names no owner channel or does not allow it, write the preview to ${RUN}/previews/${slug}.html and set sent=false with the reason. Append {milestone, sent, where, sent_at (owner time zone), pieces} to ${RUN}/previews.json.`, { label: `preview:${slug}`, phase: 'Package', schema: PREVIEW, effort: 'low' })
+  PREVIEWS.push({ milestone, sent: !!(r && r.sent), where: r && r.where, reason: r ? (r.reason || '') : 'the preview step returned nothing' })
+  log(`preview ${milestone}: ${r && r.sent ? `sent (${r.where})` : `not sent (${r ? r.reason || 'no reason' : 'no result'})`}`)
+  return r
+}
+
+// ---- yield target for reject-only gates and batches: at least YIELD of the items must end with a passing output (#25) ----
+async function yieldGate(manifest, what) {
+  for (let round = 1; round <= 2; round++) {
+    const y = await agent(`${CTX}
+YIELD CHECK (${what}). Read-only. Run exactly: python3 ${TOOLS}/yield-check.py ${manifest} --target ${YIELD} --out ${RUN}/review/yield-r${round}.json and return n, passed, failed_ids and the cmd. The manifest must list every input item the batch was meant to cover, including the ones a judge rejected; if it lists only the passing ones, say so in cmd and return n=0.`, { label: `yield:${round}`, phase: 'Verify', schema: YIELDCHK, effort: 'low' })
+    if (!y || !y.n) { GAPS.push({ kind: 'yield', where: what, severity: 'high', detail: `no usable yield count for ${manifest}` }); return { ok: false, n: 0, passed: 0 } }
+    const ok = y.passed / y.n >= YIELD
+    log(`yield ${what} r${round}: ${y.passed}/${y.n} (${Math.round(100 * y.passed / y.n)}%, target ${Math.round(YIELD * 100)}%)`)
+    if (ok) return { ok, n: y.n, passed: y.passed, rounds: round }
+    if (round === 2) { GAPS.push({ kind: 'yield', where: what, severity: 'high', detail: `yield ${y.passed}/${y.n} is below the ${Math.round(YIELD * 100)}% target after a fix round` }); return { ok: false, n: y.n, passed: y.passed, rounds: round } }
+    await step(`${CTX}
+YIELD FIX (${what}): only ${y.passed} of ${y.n} items passed; the target is ${Math.round(YIELD * 100)}%. A gate that can only reject must still deliver. Find why items failed (a rule too strict for real data, a missing extraction step, wrong or missing inputs, a prompt that produces the rejected pattern), fix that rule, step or input, regenerate the failed items and update ${manifest}. Never loosen a ban, a fact check, a protected fact or the owner's constraints to raise the number. Failed ids: ${JSON.stringify((y.failed_ids || []).slice(0, 100))}`, { label: `yield-fix:${round}`, phase: 'Verify' })
+  }
+  return { ok: false }
+}
+
+// ---- /gauntlet feedback: one batched pass over the owner's notes, touch-list = the named aspects, then re-gate (#43, #46, #56, #111) ----
+const FBNOTES = { type: 'object', properties: { round_dir: { type: 'string' }, notes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, quote: { type: 'string' }, restated: { type: 'string' }, aspects: { type: 'array', items: { type: 'string' } }, touch: { type: 'array', items: { type: 'string' } } }, required: ['id', 'quote', 'restated', 'aspects', 'touch'] } } }, required: ['round_dir', 'notes'] }
+// cfg: { deliverable, target, lenses[], fixRoles[], required[], minScore, ownerMin, extraPass, extraNote, applyNote,
+//        shipEach: one note at a time (apply, re-gate, afterGate) so each owner-requested fix ships as it lands,
+//        afterGate: async ({gate, roundDir, notes, tag}) -> {ship, base, residuals[], stop, why, handoffs[], cardItems[], next}
+//          runs after a passing re-gate (the build template ships here: pre-ship, deploy, live verify) }
+const FB_STATUS_RANK = { BLOCKED: 0, HELD: 1, PASS_WITH_RESIDUALS: 2, PASS: 3 }
+async function feedbackPass(it, cfg, notes, tag) {
+  const fb = await agent(`${CTX}
+FEEDBACK INTAKE. The owner's notes on the delivered result, verbatim: ${JSON.stringify(notes)}
+1. Append every note verbatim to ${RUN}/ask.md as one block headed "## feedback | owner | <now, ISO with the owner's offset>".
+2. Create the next free round folder ${RUN}/feedback/round-<N>/ and write notes.json there: one entry per note {id, quote (verbatim), restated (one plain line), aspects (the exact parts it criticizes: element, section, line, image or number), touch (what may change to address it, and nothing more)}. Batch related notes, but never drop one.
+3. BEFORE anything changes, back up the current deliverable (${cfg.deliverable}): python3 ${TOOLS}/text-audit.py snapshot <every deliverable file> --out <round dir>/backup/ (no --facts: the deliverable now holds this run's own text, so its dates are never recorded as owner facts), and copy the current final PNGs into <round dir>/before/.
+4. Add the touch items to the touch-list in ${RUN}/brief.md marked "feedback round <N>", and add anything the owner liked or did not mention to protected content.
+Edit nothing else. Return round_dir and the notes.`, { label: `feedback:intake${tag}`, phase: 'Fix', schema: FBNOTES })
+  if (!fb || !fb.notes || !fb.notes.length) throw new Error('gauntlet: feedback intake returned no notes; nothing changed')
+  if (fb.notes.length < notes.length) GAPS.push({ kind: 'feedback', where: `intake${tag}`, severity: 'high', detail: `${notes.length} notes given, ${fb.notes.length} restated` })
+  const RD = fb.round_dir
+  log(`feedback round in ${RD}: ${fb.notes.map(n => `${n.id}: ${n.restated}`).join(' | ')}`)
+  await step(`${CTX}
+FEEDBACK PASS. Apply every note in ${RD}/notes.json in ONE complete pass (never a series of micro-edits). For each note change ONLY its touch items; everything else stays exactly as it is, including anything the owner praised (protected content in ${RUN}/brief.md) and every constraint in ${RUN}/constraints.json. Fix the criticized aspect; never remove a liked element, change a promise or rewrite a section the note did not name.
+Re-shoot every image any change affects (a copy change re-shoots every screen that shows that copy) with node ${TOOLS}/shoot.mjs, re-annotate with node ${TOOLS}/annotate.mjs, and open every PNG.
+Write ${RD}/diff.html, a self-contained page: for each note, the verbatim quote, the restatement, and what changed (before and after text, and before and after images side by side made with node ${TOOLS}/annotate.mjs --sbs from ${RD}/before/ and the new renders).
+${cfg.applyNote || ''}
+Return a short summary of the change per note.`, { label: `feedback:apply${tag}`, phase: 'Fix', roles: cfg.fixRoles || [] })
+  const FB_LENS = { key: 'feedback-notes', measures: ['notes_unaddressed', 'changes_outside_touch', 'notes_without_diff'], who: `the feedback auditor. For each note in ${RD}/notes.json, check on the artifact itself (open the renders) that it is addressed as restated. Diff the deliverable against ${RD}/backup/ (python3 ${TOOLS}/text-audit.py headings and protected, plus a plain text diff): any change that is not on some note's touch list counts in changes_outside_touch. Check ${RD}/diff.html shows a before/after for every note (notes_without_diff). Report measures notes_unaddressed, changes_outside_touch and notes_without_diff, all limit 0.` }
+  const NL = { ...VERIFY.nothingLost, who: `${VERIFY.nothingLost.who} For this feedback round the backup is ${RD}/backup/ and the before captures are in ${RD}/before/.` }
+  const gate = await gateLoop({
+    name: `feedback${tag.replace(/:/g, '-')}`,
+    target: `${cfg.target} (feedback round ${RD})`,
+    lenses: [FB_LENS, NL, VERIFY.render, ...(cfg.lenses || [])],
+    minScore: cfg.minScore || 0,
+    ownerMin: cfg.ownerMin,
+    extraPass: cfg.extraPass,
+    extraNote: cfg.extraNote,
+    fixRoles: cfg.fixRoles || [],
+    fixNote: `Feedback round: change only the touch items in ${RD}/notes.json; update ${RD}/diff.html for every note you touch.`,
+    cap: 2,
+  })
+  const after = (cfg.afterGate && gate.status !== 'BLOCKED') ? await cfg.afterGate({ gate, roundDir: RD, notes: fb.notes, tag }) : null
+  const base = (after && after.base) || gate.status
+  const stop = base === 'BLOCKED' || !!(after && after.stop)
+  return { fb, RD, gate, after, base, stop, why: gate.status === 'BLOCKED' ? 'the re-gate is blocked' : ((after && after.why) || '') }
+}
+async function feedbackRound(it, cfg) {
+  phase('Fix')
+  const groups = (cfg.shipEach && FEEDBACK.length > 1) ? FEEDBACK.map(n => [n]) : [FEEDBACK]
+  if (groups.length > 1) log(`feedback fast path: ${groups.length} notes, each applied, re-gated and shipped before the next starts`)
+  const passes = []
+  for (let g = 0; g < groups.length; g++) {
+    const r = await feedbackPass(it, cfg, groups[g], groups.length > 1 ? `:n${g + 1}` : '')
+    passes.push(r)
+    if (r.stop && g < groups.length - 1) { log(`feedback: stopping after note ${g + 1} of ${groups.length} (${r.why || r.base}); the rest wait`); break }
+  }
+  const pending = groups.slice(passes.length).flat()
+  const base = passes.map(r => r.base).sort((a, b) => FB_STATUS_RANK[a] - FB_STATUS_RANK[b])[0]
+  const residuals = passes.flatMap(r => [...r.gate.residuals, ...((r.after && r.after.residuals) || [])])
+  const cardItems = [...(base === 'BLOCKED' ? residuals.filter(f => BLOCK_SEV.includes(f.severity)) : []), ...passes.flatMap(r => (r.after && r.after.cardItems) || [])]
+  const cards = cardItems.length ? await decisionCards(cardItems, 'feedback round residuals') : { cards: [] }
+  const pre = settle(base)
+  const last = passes[passes.length - 1]
+  const diffs = passes.map(r => `${r.RD}/diff.html`)
+  const ships = passes.map(r => r.after && r.after.ship).filter(Boolean)
+  const pkg = await packageRun({ status: pre, track: TRACK, mode: 'feedback', notes: passes.flatMap(r => r.fb.notes), notes_pending: pending, gates: passes.map(r => r.gate), ship: ships, decision_cards: cards.cards },
+    `This is a feedback round: put ${diffs.join(', ')} first (one before/after per note, each with its verbatim quote), then the updated deliverable, then the re-gate scores${ships.length ? ' and what shipped for each fix (state, links, live captures)' : ''}. Never present unchanged parts as new.${pending.length ? ` These notes are not applied yet and must say so: ${JSON.stringify(pending)}` : ''}`)
+  const follow = await followThrough(it, cards.cards, passes.flatMap(r => (r.after && r.after.handoffs) || []))
+  const audit = await selfAudit(cfg.required || [], pkg)
+  const status = settle(base)
+  const nextAfter = last.after && last.after.next
+  return {
+    status, mode: 'feedback', track: TRACK, round_dir: last.RD, round_dirs: passes.map(r => r.RD), notes: passes.flatMap(r => r.fb.notes), notes_pending: pending,
+    diff_page: `${last.RD}/diff.html`, diff_pages: diffs, ship: ships.length ? ships : undefined,
+    rounds: { feedback: passes.reduce((n, r) => n + r.gate.rounds, 0) }, scores_by_round: passes.flatMap(r => r.gate.history), counts: { feedback: passes.map(r => r.gate.counts) },
+    residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
+    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, follow_through: follow.tasks,
+    review_page: pkg && pkg.review_page, must_open: [...((pkg && pkg.final_pngs) || []), ...ships.flatMap(sh => (sh.coverage && sh.coverage.pngs) || [])], audit, runDir: RUN, orchestrator_next: orchestratorNext(pkg),
+    next: status === 'BLOCKED' ? `Send the per-note diff with the residuals and decision cards; do not present the round as done.${pending.length ? ` ${pending.length} note(s) not applied yet.` : ''}`
+      : (nextAfter || `Send the owner ${diffs.join(', ')} (one before/after per note) with the updated deliverable.`),
+  }
+}
+
+// ---- final status: process gaps and a failed audit can never PASS; an owner pick caps at residuals ----
+function settle(base) {
+  const hard = GAPS.filter(g => g.severity === 'high' || g.severity === 'critical')
+  let status = base
+  if (['PASS', 'PASS_WITH_RESIDUALS', 'HELD'].includes(status) && hard.length) status = 'BLOCKED'
+  else if (status === 'PASS' && OWNER_PICK) status = 'PASS_WITH_RESIDUALS'
+  if (status !== base) log(`status ${base} -> ${status}: ${hard.length ? `${hard.length} process gap(s)` : OWNER_PICK}`)
+  return status
+}
+function orchestratorNext(pkg) {
+  return [
+    `Save this whole result as ${RUN}/review/result.json. Then open every PNG in must_open at full size with the Read tool yourself (G11) and, after each one, append {path, sha256 (shasum -a 256 of the file you opened), note (what you saw, in at least five plain words), ok (false when anything is stretched, squeezed, cut off, off-brand, fake-looking or carries process words)} to ${RUN}/review/opened.json.`,
+    `Before any report or share, run python3 ${TOOLS}/report-check.py ${RUN} and send nothing until it exits 0: it fails on any must_open PNG with no opened entry, a file changed since you opened it, a vague note, an image you judged not ok, or a published page with no passing read-back.`,
+    `Publishing (G14): after you publish the review page or any deliverable, read it back (for a claude.ai Artifact, the read action for the page and paths for every published file, into ${RUN}/review/readback/), run node ${TOOLS}/publish-check.mjs diff --before ${RUN}/review/index.html --after <the read-back page> --out ${RUN}/review/readback-diff.json, and record {url, readback, diff_report, audience: "owner", published_at (ISO time with offset)} in ${RUN}/review/published.json; then re-run report-check.py. Share the link only when it passes.`,
+    `Owner first, then stakeholders (G14): the owner gets every deliverable first. Before ANY share or post to anyone else (a stakeholder, a thread, a channel), save the text that will go out under ${RUN}/review/posts/ and run python3 ${TOOLS}/report-check.py ${RUN} --may-share stakeholders --ok-quote "<the owner's OK, word for word>" --text <that file>, and share nothing until it exits 0. The OK must be an owner block appended to ${RUN}/ask.md ("## follow-up | owner | <time> | <link>") or an owner answer in ${RUN}/answers.json, given AFTER the owner entry's published_at; the original ask and anyone else's words never count. It also checks the text's freeze and deadline dates against ${FREEZE}. Then record {url, audience (who saw it), owner_ok (that quote), kind ("page" or "post"), published_at, text (the saved text file), readback, diff_report} in ${RUN}/review/published.json and re-run report-check.py.`,
+    OWNER_PICK ? `The owner proxy is not trusted this run (${OWNER_PICK}): present the options or the result for the owner's own pick or approval; do not present the scores as a pass.` : '',
+    GAPS.length ? `Process gaps are listed in gaps; a missing skill means re-invoking with resumeFromRunId after fixing the step, never writing proof by hand.` : '',
+  ].filter(Boolean)
+}
+// ---- gauntlet core v2 END ----
+
+// ================= copy track body =================
+const IS_COMMS = TRACK === 'comms'
+const KIND = A.kind || (IS_COMMS ? 'post' : 'email')
+const RECIPIENT = A.recipient || AUDIENCE || '(the real recipient, from research)'
+// voice register the samples must come from: the owner's own posts for anything sent as the owner, live brand copy otherwise
+const REG = (IS_COMMS || KIND === 'post' || KIND === 'announcement') ? 'owner_posts' : (KIND === 'email' ? 'brand_email' : 'brand_page')
+const BRAND = REG !== 'owner_posts'
+const REQUIRED = ['voice', 'intent', 'copy', 'humanize']
+if (BRAND) REQUIRED.push('brand_voice')
+if (KIND === 'email') REQUIRED.push('email', 'craft')
+if (KIND === 'page') REQUIRED.push('cro', 'copy_edit', 'market_research')
+
+const REFERENCE = A.approvedMock || A.reference || ''
+const RENDERED = !IS_COMMS && (KIND === 'email' || KIND === 'page')    // emails and pages render with brand styling
+const it = await intake()
+if (it.ambiguity.blocking && !READING) {
+  return { status: 'NEEDS_OWNER', question: it.ambiguity.question, readings: it.ambiguity.readings || [], restatement: it.restatement, runDir: RUN }
+}
+// metrics posted to chat go out as a chart (R6.7): from args now, and from the final text below (a chat post is not
+// itself a metric post, so the surface alone does not count here)
+let METRIC_POST = (IS_COMMS || KIND === 'post' || KIND === 'announcement') && A.postMetrics === true
+
+// ---- /gauntlet feedback: one batched pass over the owner's notes on the delivered copy, then nothing-lost and the copy re-gate ----
+if (FEEDBACK.length) {
+  return await feedbackRound(it, {
+    deliverable: `${RUN}/drafts/final/ (text, renders) and ${RUN}/shots/after/`,
+    target: `${RUN}/drafts/final/ (text and renders)`,
+    lenses: [
+      { key: LENS.owner.key, who: `${LENS.owner.who} Also set excitement (0-10) and far_better (true only if clearly better than today's version in ${RUN}/shots/before/).` },
+      { key: 'recipient', who: `${RECIPIENT}, reading cold from the rendered copy only. Score 0-10 for whether you understand it in 5 seconds and want to act; also excitement and far_better versus today's version.` },
+      LENS.readability,
+      ...(IS_COMMS ? [{ key: 'comms', measures: ['ban_hits'], who: `the comms auditor (G15). Run python3 ${TOOLS}/text-audit.py lint --comms --profile ${PROFILE} on the final text and report measure ban_hits (limit 0).` }] : []),
+    ],
+    fixRoles: ['voice', 'humanize'],
+    required: ['voice', 'humanize'],
+    minScore: IS_COMMS ? 8.5 : 9,
+    ownerMin: 9,
+    applyNote: `Run ${sk('voice')} (register ${REG}, real samples) then ${sk('humanize')} on every line you change, and only on those lines. Re-render every screen that shows changed copy (light and dark, desktop and 390).`,
+  })
+}
+
+// ---- S1 research triad ----
+phase('Research')
+const RESEARCH = [
+  { key: 'culture', roles: [], task: `Culture check: how this audience is addressed in the team's own threads and live messages, which terms are banned for them (profile brand.culture_terms, brand.vocabulary.never and bans.copy_terms; python3 ${TOOLS}/text-audit.py lint --profile ${PROFILE} --audience "<audience>" --list-terms prints them), and what excites them. Write ${RUN}/ground-truth/culture.md with quotes and sources.` },
+  { key: 'voice', roles: BRAND ? ['voice', 'brand_voice'] : ['voice'], task: `Voice from real samples: invoke ${sk('voice')} with the voice key ${VOICE.key ? `"${VOICE.key}"` : `named in ${PROFILE}`} and at most ${Number(VOICE.samples_max) || 3} REAL samples in the "${REG}" register (${REG === 'owner_posts' ? "the owner's own posts" : "live brand messages to this audience, never the owner's chat voice"}).${(VOICE.must_run || []).length ? ` Run these voice steps and list them in steps_run: ${VOICE.must_run.join(', ')}.` : ''}${BRAND ? ` Then invoke ${sk('brand_voice')} for the brand's voice rules.` : ''} Write ${RUN}/ground-truth/voice.md: the voice rules, sample sources and register, and AI-tell baselines. A run that read no samples does not count.` },
+  { key: 'surfaces', roles: [], task: `Surface inventory (G8): every place this copy renders or is sent: each email in the flow and its siblings (reminder, follow-up, failure and empty states), each page and its variants, previews and subject lines, posts, canvases and PR images. Merge each into ${RUN}/scope.json as an item {id, item, source_quote, surface, status: "open"} with its source; a sibling nobody mentioned but that shares the template or the trigger counts. Write ${RUN}/ground-truth/surfaces.md.` },
+  ...(RENDERED ? [{ key: 'brand', roles: ['design_system'], task: `Brand sheet for the rendered ${KIND} (G3): tokens as hex values, type scale, button and card styles from the live brand and today's template into ${RUN}/ground-truth/brand.md${SKILLS.design_system ? `, using ${sk('design_system')}` : ''}; the signature elements of today's version or the cloned template (header, logo lockup, button shape, colors, footer) into ${RUN}/ground-truth/signature.md. ${REFERENCE ? `The approved reference to copy exactly is ${REFERENCE}: list its elements (structure, styles, images, buttons) in ${RUN}/ground-truth/reference.md.` : ''} ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : `List the profile's text anti-exemplars in ${RUN}/exemplars/anti.txt; never draw stand-ins.`}` }] : []),
+  { key: 'template', roles: [], task: `Template and data: ${KIND === 'email' ? 'find and clone the existing email template (never invent a layout) into ' + RUN + '/drafts/template/; check whether it is transactional' : 'capture today\'s version'}; ${A.current ? `today's version is ${A.current}` : "find today's version"} and capture it with node ${TOOLS}/shoot.mjs at desktop and 390, light and dark, into ${RUN}/shots/before/; back it up with python3 ${TOOLS}/text-audit.py snapshot <files> --out ${RUN}/backup/ (no --facts: intake is over, so snapshot --facts is refused and only the pages intake backed up (${RUN}/facts.intake-manifest.json) count as owner dates; a date on a page intake did not back up goes in your summary as one the owner must confirm, never into ${RUN}/facts.json); pull the recipient's real data for personalization. Read-only on every live system.` },
+]
+const research = await fan(RESEARCH.map(r => () => step(`${CTX}
+RESEARCH (${r.key}). Read-only outside ${RUN}. ${r.task}
+Return a short summary and file paths.`, { label: `research:${r.key}`, phase: 'Research', roles: r.roles, register: r.key === 'voice' ? REG : undefined })), 'research', 'Research')
+
+// ---- S2 frame ----
+phase('Frame')
+const brief = await step(`${CTX}
+FRAME. Invoke ${sk('intent')}. Write ${RUN}/brief.md: who reads this (${RECIPIENT}), what they should feel and do, ONE primary action, the 5-second question, a word budget written as the line "Word budget: N" (the total; first screen ${FIRST_SCREEN} words or fewer; the gate reads this line itself), a phone-screen budget written as the line "Phone screens: N" (how tall the page may be at 390, in phone screens. It is capped: no more than today's count (${RUN}/shots/before/*-390-*.meta.json) and never over ${PHONE_MAX}; a higher budget needs the owner's OK given after the run started, quoted on the same line as owner OK: "<their words>" (text-audit.py screens fails a budget over its cap without one)), the touch-list, protected content (approved lines, liked phrasing), and the constraints from ${RUN}/constraints.json (format instructions bind literally). Include the culture and voice rules from ${RUN}/ground-truth/.
+Intake: ${JSON.stringify(it)}
+Return the brief path.`, { label: 'frame:intent', phase: 'Frame', roles: ['intent'] })
+const steer1 = await channelCheck(it, 'Frame')
+if (steer1) return steer1
+
+// ---- S3 drafts (pipeline: draft -> per-draft judges, no barrier) ----
+const CHAIN_ROLES = KIND === 'page' ? ['cro', 'voice', 'copy_edit', 'humanize'] : (KIND === 'email' ? ['copy', 'email', 'craft', 'voice', 'humanize'] : ['copy', 'voice', 'humanize'])
+const CHAIN = CHAIN_ROLES.map(sk).join(' -> ')
+const DEFAULT_ANGLES = [
+  { key: 'a-outcome-first', brief: 'lead with what the reader gets or just achieved, with their real numbers' },
+  { key: 'b-proof-first', brief: 'lead with the strongest proof or story, then the action' },
+  { key: 'c-next-step-first', brief: 'lead with the one next step and why now, as short as possible' },
+]
+const N = (SIZE === 's' || IS_COMMS) ? 2 : 3
+const ANGLES = (Array.isArray(A.angles) && A.angles.length ? A.angles : DEFAULT_ANGLES).slice(0, N)
+const DRAFT_JUDGES = [
+  { key: 'expert', who: `a domain expert in ${KIND === 'email' ? 'lifecycle email' : (KIND === 'page' ? 'conversion pages' : 'team communication')}. Score 0-10 for clarity, purpose of every line and drive to the one action; also excitement (0-10) and far_better (true only if clearly better than today's version in ${RUN}/shots/before/).` },
+  { key: 'recipient', who: `${RECIPIENT}, reading cold from the rendered draft only. Score 0-10 for whether you understand it in 5 seconds and want to act; also excitement and far_better versus today's version.` },
+  LENS.owner,
+]
+const drafts = await pipeline(ANGLES,
+  a => step(`${CTX}
+DRAFT ${a.key}: ${a.brief}
+Write the ${KIND} in ${RUN}/drafts/${a.key}/ using the brief, the voice rules and the cloned template${REFERENCE ? `; the layout and styling copy ${REFERENCE} EXACTLY, element by element (only the words change): never reinterpret it` : ''}. Skill chain, each through the Skill tool: ${CHAIN}. Render it (desktop and 390, light and dark for email and pages) with node ${TOOLS}/shoot.mjs into ${RUN}/drafts/${a.key}/shots/. Count words (python3 ${TOOLS}/text-audit.py words) and lint (${LINT}).
+Return the draft text in summary and the paths.`, { label: `draft:${a.key}`, phase: 'Draft', roles: CHAIN_ROLES, register: REG }),
+  (text, a) => parallel(DRAFT_JUDGES.map(j => () => agent(`${CTX}
+DRAFT JUDGE (${j.key}) for ${a.key}. You are ${j.who}
+Read ${RUN}/drafts/${a.key}/ (open the renders). Read-only. prior_checks and skills_invoked are empty lists.`, { label: `judge:${a.key}:${j.key}`, phase: 'Draft', schema: GATE })))
+    .then(vs => ({ key: a.key, where: `${RUN}/drafts/${a.key}/`, text: text && text.summary, judges: vs.filter(Boolean) })))
+const scored = drafts.filter(Boolean).map(d => ({ ...d, avg: d.judges.length ? d.judges.reduce((s, j) => s + j.score, 0) / d.judges.length : 0 }))
+  .sort((x, y) => y.avg - x.avg)
+if (!scored.length) throw new Error('gauntlet: no draft survived; nothing to judge')
+log(`drafts: ${scored.map(d => `${d.key}=${d.avg.toFixed(2)}`).join(' ')}`)
+
+// ---- S4 synthesize ----
+phase('Judge')
+const advisory = await calibrate([LENS.owner])
+const winner = scored[0]
+const close = scored.length > 1 && (scored[0].avg - scored[1].avg) <= 0.5
+await milestonePreview('S4 winner', [`winning angle ${winner.key} (average judge score ${winner.avg.toFixed(1)} of 10)`, `renders in ${winner.where}shots/`], 'grafting the best lines, then the copy gate (every judge 9+, excitement 8+, far better than today)')
+const synth = await step(`${CTX}
+SYNTHESIZE. Start from the winning draft ${winner.key} (${winner.where}) and graft the best lines from the others where they make it stronger: ${JSON.stringify(scored.slice(1).map(d => ({ key: d.key, where: d.where, judges: d.judges.map(j => ({ lens: j.lens, score: j.score, summary: j.summary })) })))}.
+Fix the winner's judge findings: ${JSON.stringify(winner.judges.flatMap(j => j.findings))}.
+Write the result to ${RUN}/drafts/final/ and render it the same way. Keep every constraint and protected line. Invoke ${sk('voice')} (same register and samples) then ${sk('humanize')} on the final text.
+Return the final text in summary, and set has_metrics=true when it reports any metric, count, rate, money figure or trend.`, { label: 'synthesize', phase: 'Judge', schema: { type: 'object', properties: { summary: { type: 'string' }, files_written: { type: 'array', items: { type: 'string' } }, has_metrics: { type: 'boolean' } }, required: ['summary', 'files_written', 'has_metrics'] }, roles: ['voice', 'humanize'], register: REG })
+if ((IS_COMMS || KIND === 'post' || KIND === 'announcement') && synth && (synth.has_metrics || /\d+(?:\.\d+)?\s?%|[$€£]\s?\d/.test(synth.summary || ''))) METRIC_POST = true
+// a post that reports metrics carries a chart made by the chart_post role (the profile maps it), never a wall of numbers
+let chart = null
+if (METRIC_POST) {
+  REQUIRED.push(CHART_ROLE())
+  chart = await step(`${CTX}
+METRIC CHART (R6.7). The post reports metrics, so it goes out as a chart: invoke ${sk(CHART_ROLE())} on the metrics in ${RUN}/drafts/final/ with the real source numbers from ${RUN}/facts.json. The takeaway is the chart title, caveats sit on the image, plain numbers, never an indexed "100 = first value" chart. Save the chart image under ${RUN}/drafts/final/charts/ (open it at full size), cut the post text to 2-4 lines that point at the chart, and keep every protected line and constraint. Return the chart paths.`, { label: 'chart:post', phase: 'Judge', roles: [CHART_ROLE()] })
+}
+
+// ---- S6 copy gate ----
+const COMMS_LENS = { key: 'comms', measures: ['ban_hits'], who: `the comms auditor (G15). Run python3 ${TOOLS}/text-audit.py lint --comms --profile ${PROFILE} on the final text (it applies the profile's comms bans: first person singular for the owner's own work, no emojis, no filler words, no apology cliches, no echoing their news, no who-asked attributions, no ticket numbers in public threads) and report measure ban_hits (limit 0). It must say only what the owner said: no added dates, rules or promises. Any hit is a high finding.` }
+const gateLenses = [
+  { key: 'expert', who: DRAFT_JUDGES[0].who },
+  { key: 'recipient', who: DRAFT_JUDGES[1].who },
+  { key: LENS.owner.key, who: `${LENS.owner.who} Also set excitement (0-10) and far_better (true only if clearly better than today's version in ${RUN}/shots/before/).` },
+  LENS.evidence, LENS.goal, LENS.readability,
+]
+if (IS_COMMS) gateLenses.push(COMMS_LENS)
+if (KIND === 'page') gateLenses.push(LENS.market, LENS.copy)
+const gate = await gateLoop({
+  name: 'copy',
+  target: `${RUN}/drafts/final/ (text and renders)`,
+  lenses: gateLenses,
+  minScore: IS_COMMS ? 8.5 : 9,
+  ownerMin: 9,
+  advisory,
+  extraPass: IS_COMMS ? (xs => xs.every(x => x.key !== 'comms' || x.v.pass === true)) : xs => xs.filter(x => ['expert', 'recipient', LENS.owner.key].includes(x.key)).every(x => typeof x.v.excitement === 'number' && x.v.excitement >= 8 && x.v.far_better === true),
+  extraNote: 'every judge needs excitement >= 8 and far_better=true against today\'s version',
+  fixRoles: ['voice', 'humanize'],
+  reframe: "the recipient's real numbers and outcomes, a sharper single action, and fewer words; if excitement still stalls, stop and report the best version",
+})
+
+// ---- S7 render, test send, verify ----
+phase('Render')
+const render = await step(`${CTX}
+RENDER. Render ${RUN}/drafts/final/ ${KIND === 'post' ? 'as it will appear when posted' : 'in light and dark at desktop and 390'} with node ${TOOLS}/shoot.mjs into ${RUN}/shots/after/, next to today's version in ${RUN}/shots/before/. Make an annotated before/after with node ${TOOLS}/annotate.mjs (numbered callouts burned in, viewer-only).
+${(KIND === 'email' && A.sendTest !== false) ? `Send a real test to the owner's test inbox named in ${PROFILE}, using the send method the profile names (prefer the platform's own send-test; clone to a draft, never edit a live flow; back up first; one email at a time). Do it only if the profile's permissions allow test sends without asking; otherwise write the exact steps to ${RUN}/live/test-send.md. Record the send time, subject and recipient in ${RUN}/live/test-send.json. Check that transactional status survived any template edit.` : ''}${IS_COMMS ? `Send a preview as a real DM to the owner only if the profile allows it, and record it in ${RUN}/live/dm-preview.json; never post to a channel or thread from this step.` : ''}
+Open every PNG. Return paths and what was sent or prepared.`, { label: 'render', phase: 'Render' })
+
+phase('Verify')
+const verifyLenses = [VERIFY.coverage, VERIFY.nothingLost, VERIFY.render, VERIFY.facts, VERIFY.provenance]
+// G9 for copy: element-level parity with the approved reference, or the cloned template for emails (#20, #44)
+const PARITY_REF = REFERENCE || (KIND === 'email' ? `${RUN}/drafts/template/ (the cloned live template)` : '')
+if (RENDERED) verifyLenses.push({ key: 'reference-parity', measures: ['missing_elements', 'missing_styles', 'reference_constraints_unproven'], who: `the reference parity auditor (G9 for copy). ${PARITY_REF ? `The reference is ${PARITY_REF}. Run python3 ${TOOLS}/parity-check.py elements <the reference HTML> <the final HTML in ${RUN}/drafts/final/> --out ${RUN}/review/parity.json (pass --allow with a file of intentional differences, each with the owner's or a stakeholder's quoted source); report missing_elements (elements and counts the build dropped) and missing_styles (style declarations the build dropped), both limit 0.` : 'There is no approved reference or cloned template: report missing_elements 0 and missing_styles 0 with cmd "no reference".'} Then, for EVERY constraint in ${RUN}/constraints.json of kind "reference", run the same check against the artifact its quote names and set its parity_report; report reference_constraints_unproven (limit 0). Open the before and after renders side by side to confirm: the build copies the reference, it does not interpret it.` })
+if (RENDERED) verifyLenses.push({ ...LENS.brand, who: `${LENS.brand.who} Run it on the rendered ${KIND} in ${RUN}/drafts/final/ and ${RUN}/shots/after/ (HTML and PNGs), against ${RUN}/ground-truth/brand.md and signature.md.` })
+if (RENDERED && (KIND === 'page' || TARGETS.length > 1)) verifyLenses.push({ key: 'distinct-heroes', measures: ['duplicate_heroes'], who: `the duplicate-hero auditor (#76: the same hero on every page). When this run makes or changes more than one page or email, run python3 ${TOOLS}/parity-check.py heroes <every final page HTML> --out ${RUN}/review/heroes.json and report duplicate_heroes (limit 0); with one page, report 0 with cmd "one page". Each page needs its own hero for its own reader.` })
+if (METRIC_POST) verifyLenses.push({ key: 'metric-chart', measures: ['metrics_without_chart', 'post_lines'], who: `the metric post auditor (R6.7). Every metric in the final post appears on a chart image in ${RUN}/drafts/final/charts/ made through ${sk(CHART_ROLE())} (takeaway title, caveats on the image); report metrics_without_chart (limit 0) and post_lines (the post text lines; limit 4).` })
+if (KIND === 'email' && A.sendTest !== false) verifyLenses.push({ key: 'arrival', measures: ['arrived', 'inbox_renders'], who: `the real-medium verifier (G12 email). Using ${RUN}/live/test-send.json, find the test message in the owner's test inbox (mail connector, or the platform's own delivery log when the inbox is out of reach). Open it and capture the real inbox render in light and dark at desktop and 390 into ${RUN}/live/inbox/. If it did not arrive, read the platform's skip and suppression logs for the profile before calling anything broken, and say what you found. Report measures arrived (1 or 0, limit 1) and inbox_renders (count of the 4 captures). A missing message or render is a high finding.` })
+if (IS_COMMS) verifyLenses.push({ key: 'dm-preview', measures: ['arrived'], who: `the real-medium verifier (G12 chat post). Using ${RUN}/live/dm-preview.json, confirm the preview DM exists in the owner's own DM and renders as intended (lists, links, images in one post). Report measure arrived (1 or 0). A missing preview when the profile allows previews is a high finding.` })
+const verify = await gateLoop({ name: 'verify', target: `${RUN}/drafts/final/, ${RUN}/shots/after/ and ${RUN}/live/`, lenses: verifyLenses, minScore: 0, cap: 2 })
+if (gate.status !== 'BLOCKED' && verify.status !== 'BLOCKED') await milestonePreview('S6 PASS', [`final copy ${gate.status} at the copy gate and ${verify.status} in verify`, `annotated before/after in ${RUN}/shots/after/`, ...(KIND === 'email' && A.sendTest !== false ? ['the real test send in the owner inbox'] : [])], 'packaging and the self-audit')
+
+// ---- S8 package, follow-through and audit ----
+const base = (gate.status === 'BLOCKED' || verify.status === 'BLOCKED') ? 'BLOCKED'
+  : ((gate.status === 'PASS_WITH_RESIDUALS' || verify.status === 'PASS_WITH_RESIDUALS') ? 'PASS_WITH_RESIDUALS' : 'PASS')
+const residuals = [...gate.residuals, ...verify.residuals]
+const tie = close ? await decisionCards([{ question: 'Top two angles are within 0.5', ranked: scored.map(d => [d.key, d.avg]), default: winner.key }], 'copy tie; the default applies after the profile decision timer') : { cards: [] }
+const cards = base === 'BLOCKED' ? await decisionCards(residuals.filter(f => BLOCK_SEV.includes(f.severity)), 'blocking residuals at the stop') : { cards: [] }
+const ownerCard = (OWNER_PICK && base !== 'BLOCKED') ? await decisionCards([{ question: `Approve this copy? The owner proxy is not trusted this run (${OWNER_PICK}).`, drafts: scored.map(d => [d.key, d.avg]), default: 'hold at preview until the owner answers' }], 'owner approval; uncalibrated proxy') : { cards: [] }
+const allCards = [...tie.cards, ...cards.cards, ...ownerCard.cards]
+const pre = settle(base)
+const pkg = await packageRun({ status: pre, track: TRACK, kind: KIND, register: REG, intake: it, research: research.map(r => r && r.summary), brief: brief && brief.summary, synth: synth && synth.summary, chart: chart && chart.summary, drafts: scored.map(d => ({ key: d.key, avg: d.avg, judges: d.judges.map(j => ({ lens: j.lens, score: j.score, excitement: j.excitement, far_better: j.far_better })) })), winner: winner.key, gate, verify, render: render && render.summary, decision_cards: allCards },
+  'For copy: show today vs new side by side with judge scores for both, the final text in plain form under the renders, the word counts before and after, and the real inbox or DM renders.')
+const follow = await followThrough(it, allCards)
+const audit = await selfAudit(REQUIRED, pkg)
+const status = settle(base)
+
+return {
+  status,
+  track: TRACK,
+  kind: KIND,
+  winner: winner.key,
+  drafts: scored.map(d => [d.key, Number(d.avg.toFixed(2))]),
+  rounds: { gate: gate.rounds, verify: verify.rounds },
+  scores_by_round: gate.history,
+  counts: { gate: gate.counts, verify: verify.counts },
+  residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
+  decision_cards: allCards,
+  owner_pick: OWNER_PICK,
+  gaps: GAPS,
+  skills_recorded: SKILL_LOG.length,
+  follow_through: follow.tasks,
+  render: render && render.summary,
+  previews: PREVIEWS,
+  review_page: pkg && pkg.review_page,
+  must_open: (pkg && pkg.final_pngs) || [],
+  audit,
+  runDir: RUN,
+  orchestrator_next: orchestratorNext(pkg),
+  next: status === 'BLOCKED' ? 'Report the best version with its scores, the residuals and gaps; do not present it as done.' : 'Owner sees it first (review page + real inbox or DM render); stakeholders after the owner OK.',
+}
