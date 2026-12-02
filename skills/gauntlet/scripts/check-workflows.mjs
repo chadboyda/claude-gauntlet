@@ -16,6 +16,8 @@
 //  7. F33: `snapshot ... --facts` appears only inside intake() (after intake it is refused, and only the intake
 //     manifest counts as the owner's page); intake returns and the facts check re-checks the intake manifest
 //     fingerprint and the run start (--expect-manifest-rows, --expect-manifest-sha, --expect-started).
+//  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
+//     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -23,6 +25,10 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
+if (['-h', '--help'].includes(process.argv[2])) {
+  console.log('Usage: node check-workflows.mjs [workflows-dir]  (validates the gauntlet Workflow templates and script --help)')
+  process.exit(0)
+}
 const dir = process.argv[2] || join(here, '..', 'workflows')
 const files = readdirSync(dir).filter(f => f.endsWith('.js')).sort()
 const CORE_BEGIN = '// ---- gauntlet core v2 BEGIN'
@@ -129,6 +135,27 @@ if (coreNames.length > 1) {
   const drift = coreNames.filter(n => cores[n] !== ref)
   if (drift.length) { failed++; console.log(`FAIL core block differs from ${coreNames[0]} in: ${drift.join(', ')}`) }
   else console.log(`ok   core block identical in ${coreNames.length} templates`)
+}
+// 8. --help never crashes: a traceback or an uncaught Node error is a bug a reader hits first
+{
+  const crashed = []
+  const run = (cmd, argv) => {
+    try { return execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 }) }
+    catch (e) { return `${e.stdout || ''}${e.stderr || ''}` }
+  }
+  const crash = out => /Traceback \(most recent call last\)|\n\s+at .+:\d+:\d+\)?\n|^\w*Error: /m.test(out)
+  const scripts = readdirSync(here).filter(f => /\.(py|mjs)$/.test(f) && f !== 'check-workflows.mjs').sort()
+  for (const s of scripts) {
+    const out = run(s.endsWith('.py') ? 'python3' : process.execPath, [join(here, s), '--help'])
+    if (crash(out)) crashed.push(`${s} --help`)
+  }
+  const ta = readFileSync(join(here, 'text-audit.py'), 'utf8')
+  for (const sub of new Set([...ta.matchAll(/^  text-audit\.py ([a-z][a-z-]+)/gm)].map(m => m[1]))) {
+    const out = run('python3', [join(here, 'text-audit.py'), sub, '--help'])
+    if (crash(out)) crashed.push(`text-audit.py ${sub} --help`)
+  }
+  if (crashed.length) { failed++; console.log(`FAIL --help crashes:\n  - ${crashed.join('\n  - ')}`) }
+  else console.log(`ok   --help answers cleanly in ${scripts.length} scripts and every text-audit.py subcommand`)
 }
 rmSync(tmp, { recursive: true, force: true })
 process.exit(failed ? 1 : 0)

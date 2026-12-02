@@ -86,9 +86,9 @@ Do S0 steps 2-6 read-only and print the plan: restatement, reading chosen (or th
 
 ## 6. Run it
 
-**When multi-agent orchestration is allowed** (ultracode is on, or the owner opted into workflows):
-1. Load the `workflow-authoring` skill.
-2. Copy the matching template from `${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/workflows/` into the run folder as `workflow.js`, so steering edits stay with the run.
+**Default: the Workflow tool.** Invoking `/gauntlet` (or asking to gauntlet something) is the owner's opt-in to multi-agent workflows; no ultracode flag or other opt-in is needed, and every size runs through the template (size s only shrinks what the template does: 2 drafts, the owner lens plus one cold reader, one fix round).
+1. Load the Workflow tool with ToolSearch `select:Workflow` (it is often deferred, so a name missing from the first tool list does not mean it is absent), then load the `workflow-authoring` skill.
+2. Copy the matching template from `${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/workflows/` into the run folder as `workflow.js`, so steering edits stay with the run. Write `<run>/orchestration.json`: `{"mode": "workflow", "template": "<file>", "tracks": [...], "size": "<s|m|l>", "tool_check": "<what ToolSearch returned>", "at": "<ISO time>"}`.
 3. Call the Workflow tool with `scriptPath` set to that copy and `args`:
 
 ```json
@@ -139,7 +139,10 @@ Template-specific args (repos, approved mock, angles, readers, pick) are documen
 
 **Steering mid-run**: append the new instruction to `ask.md`, edit `workflow.js` in the run folder, and re-invoke with `resumeFromRunId`; finished phases come back from the cache. Never message running workflow agents.
 
-**Otherwise** (no orchestration permission, or the Workflow tool is unavailable): run the same phases inline with subagents. Use one subagent per independent unit (directions, lenses, repos), read-only lenses in parallel, one fixer per repo or surface, and the same schemas, caps, plateau rule and exit states from `references/loops.md`. Keep `ledger.json` current in the run folder after every round.
+**Inline runs** (only when ToolSearch returns no Workflow tool, or the Workflow call fails to start): write `<run>/orchestration.json` as `{"mode": "inline", "reason": "workflow_tool_absent" | "workflow_start_failed", "evidence": "<the ToolSearch result or the error, verbatim>", "tracks": [...], "size": "..."}` and tell the owner in the plan and the report. No other reason counts (size s, a small ask, speed or cost do not); `report-check.py` fails it. Then run the same phases inline with subagents. Use one subagent per independent unit (directions, lenses, repos), read-only lenses in parallel, one fixer per repo or surface, and the same schemas, caps, plateau rule and exit states from `references/loops.md`. Keep `ledger.json` current in the run folder after every round. Inline runs owe everything a template does:
+- every skill role the track's template requires (copy and comms: `voice` with its key and real samples, then `humanize`, on every final line and on the review page's prose; see `references/copy-email.md`). Each subagent that runs a skill returns `skills_invoked` entries in the template's typed shape (`role`, `skill`, `changed`, `proof`, `artifact`; voice adds `voice_key`, `samples [{source, register}]`, `steps_run`); save those returned entries verbatim to `<run>/skills.json`, never entries you write from memory;
+- S8 Package: the self-contained `<run>/review/index.html` from `references/deliverables.md` for every run that reaches a preview, BLOCKED ones included (before/after, scores by round, findings, skills with proof, gaps, decision cards).
+`report-check.py` checks all three: the orchestration record, voice and humanize proof on copy and comms runs, and the review page.
 
 ## 7. The spine
 

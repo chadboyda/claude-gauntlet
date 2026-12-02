@@ -56,7 +56,7 @@ The gauntlet also reads the project's `CLAUDE.md` files and the memory directory
 
 Flags: `--track`, `--size s|m|l`, `--stop-at mock|preview|merge|live`, `--dry-run`, `--no-ship`, `--variants N`, `--budget $`, `--resume`.
 
-When multi-agent orchestration is allowed, the command copies the matching template into the run folder and runs it with the Workflow tool; otherwise it runs the same phases inline with subagents.
+`/gauntlet` is the opt-in to multi-agent workflows: the command copies the matching template into the run folder and runs it with the Workflow tool at every size, recording the choice in `orchestration.json`. It runs the same phases inline with subagents only when the Workflow tool is absent or fails to start, and an inline run still owes every skill role and the review page (`report-check.py` checks all three).
 
 ## Known residuals
 
