@@ -4,19 +4,20 @@
 Usage:
   report-check.py --self-test
   report-check.py RUN_DIR [--result RESULT.json] [--require-publish]
-  report-check.py RUN_DIR --may-share stakeholders --ok-quote "<the owner's words>" [--text FILE]...
+  report-check.py RUN_DIR --may-share AUDIENCE --ok-quote "<the owner's words>" [--url COPY_URL] [--text FILE]...
                            before ANY share or post to people other than the owner: exit 0 only when the owner
                            already has a read-back-clean copy (an audience "owner" entry in published.json with its
-                           published_at) and the quote is the owner's OK given AFTER that published_at: an owner
-                           follow-up block in ask.md or an owner answer in answers.json (owner_quote.py) that
-                           names what it approves: a WHOLE line or sentence of an owner block that names the owner
-                           copy's url or link (or whose block header link does), with no negation in it ("... is not
-                           ready, do not ship it" never passes, and neither does the fragment "do not ship it"), or
-                           the whole answer to a card in cards.json whose url or refs name that copy. On top
-                           (owner_quote.share_check): the WHOLE owner block holding the quote has no negation, wait,
-                           stop or not yet (nor does the whole answer); a quote from a block says to share it (share,
-                           send, post, ship, go ahead: "looks good" alone is not an OK to share); and no LATER owner
-                           block or answer naming that copy holds a negation (the newest owner word on it decides).
+                           published_at) and the quote is the owner's OK for THAT copy (--url: the owner copy being
+                           shared; needed when the owner has more than one) and THAT audience (owner_quote.share_check):
+                           a yes and nothing else ("Yes", "Yes please", "lgtm, ship it") in answers.json to a card in
+                           cards.json whose question is exactly "Share <url> with <audience>?" ("stakeholders" and
+                           "the team" are one audience; a channel, the public or a person needs its own card), given
+                           after that copy's own published_at and still the newest owner word: any owner message or
+                           answer after it (before the share), other than another plain yes, means ask again. An owner chat message ("<url> looks good, share it") is the reason to put the card,
+                           never the OK. Relayed words ("owner (via Sam)") are never the owner's. It also fails when
+                           review/index.html changed after the owner's copy was read back.
+                           In published.json, a stakeholder entry whose url is not the owner copy's records `copy`
+                           (the owner copy url); its OK is checked against owner words before its published_at.
                            The original ask, readings and stakeholder lines never count (G14: owner first, then the
                            OK, then stakeholders). --text: the post or page text about to go out; its freeze and
                            deadline mentions are checked against the run's freeze.json (date-check.py events)
@@ -42,10 +43,10 @@ Fails (exit 1) when:
   - RUN/review/publish-compliance.json exists and is not ok;
   - a published entry has no audience;
   - an owner entry has no published_at;
-  - an entry for anyone other than the owner has no owner_ok, an owner_ok that is not an owner follow-up or owner
-    answer given after the latest owner entry before it that names that entry's url or link (owner_quote.py), or
-    no owner entry before it in
-    published.json (the owner sees it first, then OKs it, then stakeholders);
+  - an entry for anyone other than the owner has no owner_ok, an owner_ok that is not the owner's yes to the card
+    "Share <url> with <audience>?" for that entry's copy (`copy`, or its url) given after that copy's published_at
+    and still the newest owner word before the entry's published_at (owner_quote.share_check), or no owner entry
+    before it in published.json (the owner sees it first, then OKs it, then stakeholders);
   - a post has no text file, or any entry's text names a freeze or deadline with a weekday or date that
     disagrees with RUN/ground-truth/freeze.json (date-check.py events; #80).
 Prints {ok, must_open, opened, problems}. G11 (#32 "nobody looked"), G14 (#113).
@@ -102,8 +103,9 @@ def event_problems(run, texts):
 
 
 def owner_refs(owner_entries):
-    """What an owner OK for a share must name: the url or link of a copy the owner was sent."""
-    return [str(e[k]) for e in owner_entries for k in ("url", "link") if e.get(k)]
+    """What an owner OK for a share must name: the url of a copy the owner was sent (its link only when it has no
+    url). A thread link is where the owner talks about many things, so it never stands for the copy."""
+    return [str(e.get("url") or e.get("link")) for e in owner_entries if e.get("url") or e.get("link")]
 
 
 def load(path, key):
@@ -125,7 +127,29 @@ def norm(p, run):
     return (q if q.is_absolute() else run / q).resolve()
 
 
-def may_share(run, audience, quote, texts=()):
+def known_copies(run, entries):
+    """Every copy url the run knows: published.json urls and copies (a link only when the entry has no url: a
+    thread link is where people talk, not a copy), and card urls."""
+    out = [str(e.get("url") or e.get("link")) for e in entries if e.get("url") or e.get("link")]
+    out += [str(e.get("copy")) for e in entries if e.get("copy")]
+    return out + [str(c.get("url")) for c in owner_quote.cards(run).values() if c.get("url")]
+
+
+def pick_copy(owner_entries, want):
+    """(refs, why): the ONE owner copy a share is about. `want` is the url being shared (or its owner copy); with no
+    `want`, only a run with a single owner copy is unambiguous. An OK for one copy never approves another."""
+    urls = owner_refs(owner_entries)
+    if want:
+        hit = [u for u in urls if owner_quote._has_ref(want, [u]) and owner_quote._has_ref(u, [want])]
+        return (hit[:1], "") if hit else ([], f"{want} was never sent to the owner (no audience \"owner\" entry with that url)")
+    if len(set(urls)) == 1:
+        return urls[:1], ""
+    if not urls:
+        return [], "the owner entries have no url or link for the OK to name"
+    return [], f"the owner has {len(set(urls))} copies; name the one being shared (--url, or `copy` on the published.json entry)"
+
+
+def may_share(run, audience, quote, texts=(), url=None):
     """Gate a share or post to anyone other than the owner (G14: owner first, then the owner's OK, then stakeholders)."""
     problems = []
     pub = load(run / "review" / "published.json", "published")
@@ -137,17 +161,24 @@ def may_share(run, audience, quote, texts=()):
         rep = load(norm(e["diff_report"], run), "_") if e.get("diff_report") else None
         if e.get("kind") != "post" and not (isinstance(rep, dict) and rep.get("ok") is True):
             problems.append(f"{e.get('url', '?')}: the owner's copy has no passing read-back diff")
-        if not owner_quote.parse_time(e.get("published_at")):
+        if not owner_quote.parse_time(e.get("published_at"), bare_date=False):
             problems.append(f"{e.get('url', '?')}: the owner entry has no published_at (ISO time it went to the owner), so no OK can be shown to come after it")
-    times = [t for t in (owner_quote.parse_time(e.get("published_at")) for e in owner) if t]
+    refs, pick_why = pick_copy(owner, url)
+    mine = [e for e in owner if refs and owner_quote._has_ref(str(e.get("url") or e.get("link") or ""), refs)]
+    times = [t for t in (owner_quote.parse_time(e.get("published_at"), bare_date=False) for e in mine) if t]
     last = max(times).isoformat() if times else None
-    refs = owner_refs(owner)
-    if last and not refs:
-        ok, why = False, "the owner entries have no url or link for the OK to name"
+    # the page the owner saw must still be the page that goes out: an edit after the owner's copy needs a republish
+    index = run / "review" / "index.html"
+    newest = max(mine, key=lambda e: owner_quote.parse_time(e.get("published_at"), bare_date=False) or owner_quote.parse_time("1970-01-01"), default=None)
+    for e in ([newest] if newest else []):
+        rb = e.get("readback")
+        if e.get("kind") != "post" and rb and norm(rb, run).exists() and index.exists() and norm(rb, run).stat().st_mtime < index.stat().st_mtime:
+            problems.append(f"{e.get('url', '?')}: review/index.html changed after the owner's copy was read back; publish it to the owner again and get a new OK")
+    if not refs:
+        ok, why = False, pick_why
     elif last:
-        # the OK must name what it approves: the owner copy's url or link in the same owner block, or an answer to
-        # a card in cards.json made for that share (blocker: "the pricing table on the other page looks good")
-        ok, why = owner_quote.share_check(quote, run, after=last, refs=refs)
+        # the OK must name the ONE copy being shared and the audience (G14)
+        ok, why = owner_quote.share_check(quote, run, after=last, refs=refs, audience=audience, copies=known_copies(run, entries))
     else:
         ok, why = False, "no owner entry with a published_at to come after"
     if not ok:
@@ -158,56 +189,155 @@ def may_share(run, audience, quote, texts=()):
 
 
 def _self_test():
-    """--may-share (G14): later owner words on the same copy decide; the whole owner block is read for a negation;
-    a block quote must say to share it, a card answer made for that share needs no verb."""
+    """--may-share (G14): the OK is a yes to the card "Share <url> with <audience>?", given after THAT copy's
+    published_at; any later owner word (before the share) decides; owner chat is never the OK itself."""
     import contextlib
     import io
     import os
     import tempfile
     url = "https://pages.example/a"
-    ok_line = f"{url} looks good, share it with the team"
-    hdr = "## follow-up | owner | 2026-12-01T{} | thread\n"
+    q_team = f"Share {url} with the team?"
+    hdr = "## follow-up | owner | 2026-12-01T{} | https://chat.example/t/1\n"
+    card = lambda q, cid="c1", at="11:35:00": {"id": cid, "question": q, "url": url, "created_at": f"2026-12-01T{at}-06:00"}
+    ans = lambda a, cid="c1", at="11:40:00": {"card": cid, "answer": a, "at": f"2026-12-01T{at}-06:00"}
     cases = [
-        # (name, ask.md owner blocks, answers, cards, quote, want)
-        ("clean OK", hdr.format("11:00:00-06:00") + ok_line + "\n", [], [], ok_line, True),
-        ("later block says wait", hdr.format("11:00:00-06:00") + ok_line + "\n\n" + hdr.format("11:30:00-06:00")
-         + f"{url}: wait, not yet, I found a typo\n", [], [], ok_line, False),
-        ("later yes after a wait: quote the newest", hdr.format("11:00:00-06:00") + f"{url}: wait, not yet\n\n"
-         + hdr.format("11:30:00-06:00") + ok_line + "\n", [], [], ok_line, True),
-        ("later block on another page", hdr.format("11:00:00-06:00") + ok_line + "\n\n" + hdr.format("11:30:00-06:00")
-         + "https://pages.example/zzz is not ready\n", [], [], ok_line, True),
-        ("later answer says hold off", hdr.format("11:00:00-06:00") + ok_line + "\n",
-         [{"card": "c1", "answer": "Hold off for now", "at": "2026-12-01T11:40:00-06:00"}],
-         [{"id": "c1", "question": f"Share {url} with the team?", "url": url, "created_at": "2026-12-01T11:35:00-06:00"}], ok_line, False),
-        ("negation elsewhere in the block", hdr.format("11:00:00-06:00") + ok_line + "\nActually do not send it until legal signs off.\n",
-         [], [], ok_line, False),
-        ("looks good alone", hdr.format("11:00:00-06:00") + f"{url} looks good\n", [], [], f"{url} looks good", False),
-        ("card answer made for the share", "",
-         [{"card": "c1", "answer": "Approved", "at": "2026-12-01T11:40:00-06:00"}],
-         [{"id": "c1", "question": f"Share {url} with the team?", "url": url, "created_at": "2026-12-01T11:35:00-06:00"}], "approved", True),
-        ("card answer that says not yet", "",
-         [{"card": "c1", "answer": "Approved, but not yet", "at": "2026-12-01T11:40:00-06:00"}],
-         [{"id": "c1", "question": f"Share {url} with the team?", "url": url, "created_at": "2026-12-01T11:35:00-06:00"}],
-         "approved, but not yet", False),
+        # (name, ask.md owner blocks, answers, cards, quote, audience, want)
+        ("yes to the share card", "", [ans("Yes")], [card(q_team)], "yes", "stakeholders", True),
+        ("yes please, ship it", "", [ans("Yes please, ship it")], [card(q_team)], "Yes please, ship it", "stakeholders", True),
+        ("lgtm", "", [ans("lgtm")], [card(q_team)], "lgtm", "stakeholders", True),
+        ("owner chat is not the OK", hdr.format("11:00:00-06:00") + f"{url} looks good, share it with the team\n", [], [],
+         f"{url} looks good, share it with the team", "stakeholders", False),
+        ("yes but later", "", [ans("Yes, but tomorrow")], [card(q_team)], "Yes, but tomorrow", "stakeholders", False),
+        ("no", "", [ans("No")], [card(q_team)], "no", "stakeholders", False),
+        ("card not about sharing", "", [ans("Yes")], [card(f"Drop the footer on {url}?")], "yes", "stakeholders", False),
+        ("negated card", "", [ans("Yes")], [card(f"Do not share {url} with the team?")], "yes", "stakeholders", False),
+        ("conditional card", "", [ans("Yes")], [card(f"Share {url} with the team once legal signs off?")], "yes", "stakeholders", False),
+        ("card for Sam does not cover stakeholders", "", [ans("Yes")], [card(f"Share {url} with Sam?")], "yes", "stakeholders", False),
+        ("card for the team does not cover public", "", [ans("Yes")], [card(q_team)], "yes", "public", False),
+        ("card for public", "", [ans("Yes")], [card(f"Share {url} with public?")], "yes", "public", True),
+        ("look-alike url", "", [ans("Yes")], [card(f"Share {url}-v2 with the team?") | {"url": url + "-v2"}], "yes", "stakeholders", False),
+        ("later owner chat after the yes", hdr.format("11:50:00-06:00") + "hmm, hold\n", [ans("Yes")], [card(q_team)], "yes", "stakeholders", False),
+        ("later stop with a doc link", hdr.format("11:50:00-06:00") + "don't share it yet, see https://docs.example/legal\n",
+         [ans("Yes")], [card(q_team)], "yes", "stakeholders", False),
+        ("Title Case relay", "", [ans("Yes") | {"who": "owner (Via Sam)"}], [card(q_team)], "yes", "stakeholders", False),
+        ("later stop under a header with a loose time", "## follow-up | owner | Dec 1 11:50 CST | thread\nwait, do not share it yet\n",
+         [ans("Yes")], [card(q_team)], "yes", "stakeholders", False),
+        ("later bare-string answer", "", [ans("Yes"), "No, pull it"], [card(q_team)], "yes", "stakeholders", False),
+        ("later answer on another copy's card", "", [ans("Yes"), ans("No, and pull the first one too", "cz", "11:50:00")],
+         [card(q_team), {"id": "cz", "question": "Share https://pages.example/zzz with the team?", "url": "https://pages.example/zzz",
+                         "created_at": "2026-12-01T09:00:00-06:00"}], "yes", "stakeholders", False),
+        ("a stop in the same minute as the yes", "", [ans("Yes"), ans("Wait, do not share it yet")], [card(q_team)], "yes", "stakeholders", False),
+        ("a later stop under another field name", "", [ans("Yes"), {"card": "c1", "response": "Actually no, hold off", "at": "2026-12-01T11:50:00-06:00"}],
+         [card(q_team)], "yes", "stakeholders", False),
+        ("a later plain yes takes nothing back", hdr.format("11:50:00-06:00") + "Yes\n", [ans("Yes")], [card(q_team)], "yes", "stakeholders", True),
+        ("later feedback about another copy is a new owner word", hdr.format("11:50:00-06:00") + "https://pages.example/zzz needs a bigger hero\n",
+         [ans("Yes")], [card(q_team), {"id": "cz", "question": "Share https://pages.example/zzz with the team?", "url": "https://pages.example/zzz",
+                                       "created_at": "2026-12-01T09:00:00-06:00"}], "yes", "stakeholders", False),
+        ("later answer to another card", "", [ans("Yes"), ans("No", "c7", "11:50:00")], [card(q_team), {"id": "c7", "question": "Cut the footer?"}],
+         "yes", "stakeholders", False),
+        ("relayed later stop counts", "## follow-up | owner (via Sam) | 2026-12-01T11:50:00-06:00 | thread\nwait\n", [ans("Yes")], [card(q_team)],
+         "yes", "stakeholders", False),
+        ("relayed yes is not the owner's", "", [ans("Yes") | {"who": "owner (via Sam)"}], [card(q_team)], "yes", "stakeholders", False),
+        ("the yes copied into ask.md", "## answer | owner | 2026-12-01T11:41:00-06:00 | card c1\nYes\n", [ans("Yes")], [card(q_team)],
+         "yes", "stakeholders", True),
+        ("relay worded another way", "", [ans("Yes") | {"who": "owner (according to Sam)"}], [card(q_team)], "yes", "stakeholders", False),
+        ("only who 'owner' is the owner", "", [ans("Yes") | {"who": "owner (Summary)"}], [card(q_team)], "yes", "stakeholders", False),
+        ("a questioning yes", "", [ans("Yes?")], [card(q_team)], "Yes?", "stakeholders", False),
+        ("a card for a url with another path case", "", [ans("Yes")], [card(f"Share {url.replace('/a', '/A')} with the team?") | {"url": url.replace('/a', '/A')}],
+         "yes", "stakeholders", False),
+        ("a yes at the publish time itself", "", [ans("Yes", at="10:00:00")], [card(q_team, at="09:59:00")], "yes", "stakeholders", False),
+        ("a later stop stored as a list", "", [ans("Yes"), {"card": "c1", "reply": ["wait, hold off"], "at": "2026-12-01T11:50:00-06:00"}],
+         [card(q_team)], "yes", "stakeholders", False),
+        ("a second text field on the yes", "", [ans("Yes") | {"text": "Yes, but only after legal signs off"}], [card(q_team)], "yes", "stakeholders", False),
+        ("a list of notes on the yes", "", [ans("Yes") | {"note": ["only after legal signs off"]}], [card(q_team)], "yes", "stakeholders", False),
+        ("a condition in another field of the yes", "", [ans("Yes") | {"comment": "only after legal signs off"}], [card(q_team)], "yes", "stakeholders", False),
+        ("a card whose link carries the copy in its query", "", [ans("Yes")],
+         [card(f"Share https://pages.example/out?next={url} with the team?") | {"url": f"https://pages.example/out?next={url}"}], "yes", "stakeholders", False),
+        ("a later yes to a footer card keeps the share yes", "", [ans("Yes"), ans("Yes", "cf", "11:45:00")],
+         [card(q_team), card(f"Drop the footer on {url}?", "cf")], "yes", "stakeholders", True),
+        ("later relayed no", "", [ans("Yes"), ans("No", "c1", "11:50:00") | {"who": "owner (via Sam)"}], [card(q_team)], "yes", "stakeholders", False),
+        ("yes before the card existed", "", [ans("Yes", at="11:20:00")], [card(q_team)], "yes", "stakeholders", False),
+        ("later hold on everything naming another copy", hdr.format("11:50:00-06:00")
+         + "https://pages.example/zzz looks great but hold off on sharing anything for now\n", [ans("Yes")],
+         [card(q_team), {"id": "cz", "question": "Share https://pages.example/zzz with the team?", "url": "https://pages.example/zzz",
+                         "created_at": "2026-12-01T09:00:00-06:00"}], "yes", "stakeholders", False),
+        ("later stop naming both copies", hdr.format("11:50:00-06:00") + f"https://pages.example/zzz and {url} are not ready, hold both\n",
+         [ans("Yes")], [card(q_team), {"id": "cz", "question": "Share https://pages.example/zzz with the team?", "url": "https://pages.example/zzz",
+                                       "created_at": "2026-12-01T09:00:00-06:00"}], "yes", "stakeholders", False),
+        ("an undated owner block above the yes is not later", "## follow-up | owner | Dec 1 9:00 CST | thread\nmake the hero bigger\n\n"
+         "## answer | owner | 2026-12-01T11:40:00-06:00 | card c1\nYes\n", [ans("Yes")], [card(q_team)], "yes", "stakeholders", True),
+        ("an undated owner block below the yes is later", "## answer | owner | 2026-12-01T11:40:00-06:00 | card c1\nYes\n\n"
+         "## follow-up | owner | Dec 1 noon | thread\nwait\n", [ans("Yes")], [card(q_team)], "yes", "stakeholders", False),
+        ("an undated answer above the yes is not later", "", ["make it bigger", ans("Yes")], [card(q_team)], "yes", "stakeholders", True),
+        ("a later stop under an ISO date with an unreadable time", "## follow-up | owner | 2026-12-01 12:30 CST | thread\nwait, do not share it yet\n",
+         [ans("Yes")], [card(q_team)], "yes", "stakeholders", False),
+        ("a later yes to another audience's card keeps this one", "", [ans("Yes"), ans("Yes", "c0", "11:45:00")],
+         [card(q_team), card(f"Share {url} with Sam?", "c0")], "yes", "stakeholders", True),
+        ("chat before the yes is fine", hdr.format("11:30:00-06:00") + "wait, not yet\n", [ans("Yes")], [card(q_team)], "yes", "stakeholders", True),
     ]
     bad = 0
     st = 1_796_135_400   # 2026-12-01T08:30:00-06:00
-    for name, blocks, answers, cs, quote, want in cases:
+
+    def make(blocks, answers, cs, owners=((url, "10:00:00"),)):
         r = Path(tempfile.mkdtemp())
         (r / ".started").write_text("")
         os.utime(r / ".started", (st, st))
         (r / "review").mkdir()
         (r / "review" / "diff.json").write_text('{"ok": true}')
-        (r / "review" / "published.json").write_text(json.dumps([{"url": url, "audience": "owner", "kind": "page",
-            "published_at": "2026-12-01T10:00:00-06:00", "diff_report": "review/diff.json", "readback": "review/diff.json"}]))
+        (r / "review" / "published.json").write_text(json.dumps([{"url": u, "audience": "owner", "kind": "page",
+            "published_at": f"2026-12-01T{t}-06:00", "diff_report": "review/diff.json", "readback": "review/diff.json"} for u, t in owners]))
         (r / "ask.md").write_text("Build the partner page.\n\n" + blocks)
         (r / "answers.json").write_text(json.dumps(answers))
         (r / "cards.json").write_text(json.dumps(cs))
+        return r
+
+    def run(r, quote, audience, **kw):
         with contextlib.redirect_stdout(io.StringIO()) as buf:
-            rc = may_share(r, "stakeholders", quote)
+            rc = may_share(r, audience, quote, **kw)
+        return rc, buf.getvalue()
+
+    for name, blocks, answers, cs, quote, audience, want in cases:
+        rc, out = run(make(blocks, answers, cs), quote, audience)
         if (rc == 0) != want:
             bad += 1
-            print(f"FAIL {name}: exit {rc}, want {'pass' if want else 'refuse'}\n{buf.getvalue()[-600:]}")
+            print(f"FAIL {name}: exit {rc}, want {'pass' if want else 'refuse'}\n{out[-600:]}")
+    # copies: an OK for one copy never covers another; the OK follows THAT copy's published_at
+    b = "https://pages.example/b"
+    r = make("", [ans("Yes")], [card(q_team)], owners=((url, "10:00:00"), (b, "12:00:00")))
+    for name, kw, want in [("yes for a, sharing a, b sent later", {"url": url}, True),
+                           ("yes for a does not cover b", {"url": b}, False),
+                           ("two copies and no --url", {}, False)]:
+        rc, out = run(r, "yes", "stakeholders", **kw)
+        if (rc == 0) != want:
+            bad += 1
+            print(f"FAIL {name}: exit {rc}\n{out[-400:]}")
+    # a published_at with a day only is no time: a yes that day may predate the copy
+    r = make("", [ans("Yes")], [card(q_team)], owners=((url, "10:00:00"),))
+    pj = json.loads((r / "review" / "published.json").read_text())
+    pj[0]["published_at"] = "2026-12-01"
+    (r / "review" / "published.json").write_text(json.dumps(pj))
+    rc, out = run(r, "yes", "stakeholders")
+    if rc == 0:
+        bad += 1
+        print("FAIL a date-only published_at is not a time")
+    # the page changed after the owner's copy was read back
+    r = make("", [ans("Yes")], [card(q_team)])
+    (r / "review" / "index.html").write_text("<p>edited</p>")
+    os.utime(r / "review" / "diff.json", (st, st))
+    rc, out = run(r, "yes", "stakeholders")
+    if rc == 0:
+        bad += 1
+        print("FAIL a page edited after the owner's read-back")
+    # a share already made is judged by owner words before it, never after
+    r = make(hdr.format("12:30:00-06:00") + "wait, not yet\n", [ans("Yes")], [card(q_team)])
+    ok, why = owner_quote.share_check("yes", r, after="2026-12-01T10:00:00-06:00", refs=[url], audience="stakeholders", until="2026-12-01T12:00:00-06:00")
+    if not ok:
+        bad += 1
+        print(f"FAIL a later stop does not undo a share already made: {why}")
+    ok, why = owner_quote.share_check("yes", r, after="2026-12-01T10:00:00-06:00", refs=[url], audience="stakeholders", until="2026-12-01T11:00:00-06:00")
+    if ok:
+        bad += 1
+        print("FAIL a yes after the share was made does not count")
     print("report-check self-test: ok" if not bad else f"report-check self-test: {bad} failure(s)")
     return 1 if bad else 0
 
@@ -224,7 +354,7 @@ def main(argv):
     problems = []
     if "--may-share" in argv:
         texts = [argv[i + 1] for i in range(2, len(argv) - 1) if argv[i] == "--text"]
-        return may_share(run, opts.get("--may-share", "stakeholders"), opts.get("--ok-quote", ""), texts)
+        return may_share(run, opts.get("--may-share", "stakeholders"), opts.get("--ok-quote", ""), texts, url=opts.get("--url"))
 
     result = load(opts.get("--result", run / "review" / "result.json"), "result")
     if result is None:
@@ -268,6 +398,12 @@ def main(argv):
         problems.append("nothing recorded in review/published.json (publish, read back, run the diff, record it)")
     entries = pub if isinstance(pub, list) else ([pub] if isinstance(pub, dict) else [])
     owner_seen, owner_at, owner_seen_entries = False, None, []
+    # only the newest entry for each url must be fresh against the review page; older ones are history
+    latest = {}
+    for x in entries:
+        k, t = str(x.get("url")), owner_quote.parse_time(x.get("published_at"), bare_date=False)
+        if k not in latest or (t and (owner_quote.parse_time(latest[k].get("published_at")) or t) <= t):
+            latest[k] = x
     for e in entries:
         url = e.get("url", "?")
         aud = str(e.get("audience") or "").strip().lower()
@@ -276,16 +412,29 @@ def main(argv):
         elif aud in OWNER:
             owner_seen = True
             owner_seen_entries.append(e)
-            t = owner_quote.parse_time(e.get("published_at"))
+            t = owner_quote.parse_time(e.get("published_at"), bare_date=False)
             if not t:
                 problems.append(f"{url}: owner entry has no published_at (the ISO time it went to the owner)")
             owner_at = max(owner_at, t) if (owner_at and t) else (t or owner_at)
         else:
-            refs = owner_refs(owner_seen_entries)
+            want = e.get("copy") or (e.get("url") if any(owner_quote._has_ref(e.get("url"), [u]) for u in owner_refs(owner_seen_entries)) else None)
+            if want:
+                refs, why = pick_copy(owner_seen_entries, want)
+            else:
+                refs, why = [], (f"its url is not a copy the owner was sent; record `copy` (the owner copy's url) so the OK can be "
+                                 f"checked against the page the owner saw")
+            # the OK comes after THAT copy's own published_at, not the newest of every copy
+            mine = [t for x in owner_seen_entries if refs and owner_quote._has_ref(str(x.get("url") or x.get("link") or ""), refs)
+                    for t in [owner_quote.parse_time(x.get("published_at"), bare_date=False)] if t]
+            owner_at = max(mine) if mine else None
+            if not owner_quote.parse_time(e.get("published_at"), bare_date=False):
+                problems.append(f"{url}: shared with {aud} but the entry has no published_at (the ISO time it went out), so the OK cannot be shown to come first")
             if owner_at and refs:
-                ok, why = owner_quote.share_check(e.get("owner_ok"), run, after=owner_at.isoformat(), refs=refs)
+                # only owner words before this share was made count: a later "no" cannot undo a share that was right
+                ok, why = owner_quote.share_check(e.get("owner_ok"), run, after=owner_at.isoformat(), refs=refs, audience=aud,
+                                                  copies=known_copies(run, entries), until=e.get("published_at"))
             elif owner_at:
-                ok, why = False, "the owner entries have no url or link for the OK to name"
+                ok = False
             else:
                 ok, why = False, "no owner entry with a published_at before it"
             if not ok:
@@ -300,7 +449,7 @@ def main(argv):
         rb = e.get("readback")
         if not rb or not norm(rb, run).exists():
             problems.append(f"{url}: no read-back file")
-        elif index.exists() and norm(rb, run).stat().st_mtime < index.stat().st_mtime:
+        elif index.exists() and e is latest.get(str(e.get("url"))) and norm(rb, run).stat().st_mtime < index.stat().st_mtime:
             problems.append(f"{url}: read back before the review page last changed; publish and read back again")
         rep = load(norm(e["diff_report"], run), "_") if e.get("diff_report") else None
         if not isinstance(rep, dict):

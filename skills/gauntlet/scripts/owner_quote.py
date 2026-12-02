@@ -25,10 +25,15 @@ Proposals (the thing an OK approves) are read from the run's own files, never ta
   proposed_at before the run start, or with no matching proposal, never passes.
 
 References (a share, a phone-screen budget): with refs, the OK must point to what it approves. From ask.md, the quote
-must be a WHOLE line or a whole sentence of an owner block (never a fragment of one), and that line or sentence names
-one of the refs (the published page's url or link, or the budget), or the block's header link does. From answers.json,
-it must be the whole answer (or a whole sentence of it) to a card in cards.json that names a ref. Either way it came at
-or after `after` (the owner entry's published_at, or the run start).
+must be a WHOLE line, a whole sentence or the whole owner block (never a fragment of one), and it names one of the
+refs (the published page's url, or the budget), or the block's header link IS that url (a thread link never is). A url
+ref matches only whole (".../a" is not ".../a-v2"). From answers.json, it must be the whole answer (or a whole sentence
+of it) to a card in cards.json that names a ref. Either way it came at or after `after` (the owner entry's
+published_at, or the run start), and the NEWEST matching owner word is the one used. A share OK is stricter again:
+share_check() (report-check.py --may-share) accepts only a yes to the card "Share <url> with <audience>?" that is
+still the newest owner word. Only an answer or block whose who is exactly "owner" (an answers.json entry with no who
+is the owner's too) can approve; anything that only claims to come from the owner ("owner (via Sam)", "owner (Summary)")
+never approves but still takes an OK back.
 
 Negations: an OK is a yes. A quote that starts with a negation, or has one before it in the same sentence ("Please don't
 cut the CSV export" quoted as "cut the CSV export"), never passes; for a share or budget OK, a negation anywhere in the
@@ -57,7 +62,10 @@ sys.dont_write_bytecode = True
 
 _QUOTES = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "—": "-", "–": "-"})
 HEADER = re.compile(r"^\s*#{1,6}\s*(?P<kind>[A-Za-z][\w -]*?)\s*\|\s*(?P<who>[^|]+?)\s*\|\s*(?P<at>\d{4}-\d{2}-\d{2}[^|\s]*)\s*(?:\|(?P<ref>.*))?$")
-NOT_WORDS = {"reading", "restatement", "plan", "note", "notes", "summary", "log", "proposal"}
+# a block header whose time is not strict ISO ("## follow-up | owner | Dec 2 11:50 CST | thread"): still a block of its
+# own, with no usable time, so its words never count as an OK but a stop in it still takes one back
+LOOSE_HEADER = re.compile(r"^\s*#{1,6}\s*(?P<kind>[A-Za-z][\w -]*?)\s*\|\s*(?P<who>(?i:the\s+)?(?i:owner)[^|]*?)\s*(?:\|\s*(?P<at>[^|]*?)\s*(?:\|(?P<ref>.*))?)?$")
+NOT_WORDS = {"reading", "restatement", "plan", "note", "notes", "summary", "log", "proposal", "relay", "relayed", "forward", "forwarded"}
 SKEW = dt.timedelta(minutes=5)      # clock skew allowed for "not in the future"
 MATCH_WINDOW = dt.timedelta(seconds=60)
 
@@ -68,7 +76,7 @@ def norm(s):
     return s.strip(" \"'`.,;:!?()[]*_>-")
 
 
-def parse_time(v):
+def parse_time(v, bare_date=True):
     """An aware datetime from an ISO date or date-time (naive values are read as local time), or None."""
     if v is None or v == "":
         return None
@@ -78,11 +86,17 @@ def parse_time(v):
         t = dt.datetime.fromtimestamp(v)
     else:
         s = str(v).strip().replace("Z", "+00:00")
+        if not bare_date and re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            return None   # an owner word stamped with a day only has no usable time (midnight would sort it before a same-day yes)
         try:
             t = dt.datetime.fromisoformat(s)
         except ValueError:
+            # only a bare date ("2026-12-01") reads as midnight; a date with a time that cannot be read
+            # ("2026-12-01 12:30 CST") is unreadable, never midnight (it would sort before a same-day yes)
+            if not bare_date or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+                return None
             try:
-                t = dt.datetime.combine(dt.date.fromisoformat(s[:10]), dt.time.min)
+                t = dt.datetime.combine(dt.date.fromisoformat(s), dt.time.min)
             except ValueError:
                 return None
     return t if t.tzinfo else t.astimezone()
@@ -103,7 +117,16 @@ def _now(now=None):
 
 
 def is_owner(who):
-    return bool(re.match(r"^\s*owner\b", str(who or ""), re.I))
+    """True only for the owner's own words: who is exactly "owner". Anything else in that field ("owner (via Sam)",
+    "owner (Summary)", "owner (Paraphrased)", "owner's assistant") is someone's account of the owner, never the
+    owner (F14). Such words still take an OK back (is_owner_loose)."""
+    return bool(re.fullmatch(r"\s*owner\s*", str(who or ""), re.I))
+
+
+def is_owner_loose(who):
+    """Anything that claims to come from the owner (relays included): used only where counting it is the safe side,
+    such as a later message that may take back a share."""
+    return bool(re.match(r"^\s*(?:the\s+)?owner", str(who or ""), re.I))
 
 
 def ask_blocks(ask_p):
@@ -112,10 +135,10 @@ def ask_blocks(ask_p):
         return "", []
     original, blocks, cur = [], [], None
     for i, line in enumerate(ask_p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        m = HEADER.match(line)
+        m = HEADER.match(line) or LOOSE_HEADER.match(line)
         if m:
             cur = {"idx": len(blocks), "label": f"{ask_p.name}:{i}", "who": m["who"].strip(), "kind": m["kind"].strip().lower(),
-                   "at": parse_time(m["at"]), "ref": (m["ref"] or "").strip(), "lines": []}
+                   "at": parse_time(m["at"] or "", bare_date=False), "ref": (m["ref"] or "").strip(), "lines": []}
             blocks.append(cur)
         elif cur is None:
             original.append(line)
@@ -141,16 +164,30 @@ def _rows(path, keys):
     return []
 
 
-def _answers(ans_p):
+def _answers(ans_p, loose=False):
+    """Owner answers in answers.json. loose: also answers that only claim to come from the owner (relays), for the
+    checks where counting them is the safe side (a later answer that may take back a share)."""
     out = []
     for j, r in enumerate(_rows(ans_p, ("answers", "items")), 1):
         if not isinstance(r, dict):
-            continue  # a bare string has no card and no time: it cannot be tied to what it approves
-        if r.get("who") and not is_owner(r.get("who")):
+            if loose and str(r or "").strip():
+                # a bare string has no card and no time: it never approves anything, but it may take an OK back
+                out.append({"label": f"{ans_p.name}#{j}", "card": "", "at": None, "text": str(r)})
             continue
-        text = next((str(r[k]) for k in ("answer", "quote", "text", "ok_quote") if r.get(k)), "")
+        if r.get("who") and not (is_owner_loose(r.get("who")) if loose else is_owner(r.get("who"))):
+            continue
+        key = next((k for k in ("answer", "quote", "text", "ok_quote") if r.get(k)), None)
+        text = str(r[key]) if key else ""
+        # every other value in the entry is more words ("comment", a second "text", a list of notes): a yes with
+        # more words is not a yes and nothing else (fail closed)
+        extra = " ".join(str(v) for k, v in r.items() if k not in ("card", "at", "answered_at", "who", key)
+                         and v not in (None, "", [], {}) and str(v).strip())
+        if not text and loose:
+            # words under another field name ("response", "reply") never approve anything, but may take an OK back
+            text = " ".join(str(v) for k, v in r.items() if k not in ("card", "at", "answered_at", "who") and v not in (None, "", [], {}) and str(v).strip())
         if text:
-            out.append({"label": f"{ans_p.name}#{j}", "card": str(r.get("card") or ""), "at": parse_time(r.get("at") or r.get("answered_at")), "text": text})
+            out.append({"label": f"{ans_p.name}#{j}", "card": str(r.get("card") or ""), "at": parse_time(r.get("at") or r.get("answered_at"), bare_date=False),
+                        "text": text, "extra": extra})
     return out
 
 
@@ -178,14 +215,41 @@ def _names(text, token):
     return bool(token) and re.search(r"(?<![\w-])" + re.escape(str(token)) + r"(?![\w-])", str(text or ""), re.I) is not None
 
 
+def _url_key(u):
+    """A url's identity: scheme and host in lower case, path and query exactly as written, no trailing punctuation."""
+    m = re.match(r"(?i)(https?)://([^/?#\s]+)([^\s]*)", str(u or "").strip().rstrip(".,;:!?)"))
+    return (m.group(1).lower(), m.group(2).lower(), m.group(3).rstrip("/") or "") if m else None
+
+
+def _same_url(a, b):
+    ka, kb = _url_key(a), _url_key(b)
+    return ka is not None and ka == kb
+
+
+def _is_ref(text, refs):
+    """True when text IS one of the url refs (a block header link that is the copy's own url, not a thread link)."""
+    return any(isinstance(r, str) and _same_url(text, r) for r in refs or [])
+
+
 def _has_ref(text, refs):
+    """True when text names one of refs. A url ref must appear whole: ".../a" never matches ".../a-v2", ".../abc" or
+    ".../a/b", and a channel link never matches the message links under it."""
     t = str(text or "")
     for r in refs or []:
         if isinstance(r, re.Pattern):
             if r.search(t):
                 return True
-        elif r and len(norm(r)) >= 8 and norm(r) in norm(t):   # a short ref ("thread") names nothing
-            return True
+        elif r and len(norm(r)) >= 8:   # a short ref ("thread") names nothing
+            nr = norm(r)
+            if re.match(r"https?://", nr):
+                # scheme and host match in any case; the path and query match exactly ("/Draft" is not "/draft")
+                raw = str(r).strip().rstrip(".,;:!?)")
+                m = re.match(r"(?i)(https?://[^/?#\s]+)(.*)", raw)
+                pat = r"(?i:" + re.escape(m.group(1)) + r")" + re.escape(m.group(2)) + r"(?![\w/%~#=&?+-]|\.\w)"
+                if re.search(pat, t):
+                    return True
+            elif nr in norm(t):
+                return True
     return False
 
 
@@ -197,6 +261,9 @@ NEGATION = re.compile(r"(?<![\w'])(?:" + _NEG + r")(?![\w'])", re.I)
 # a share or budget OK is stricter: "wait", "stop" and "without" also turn it into a no
 NEGATION_SHARE = re.compile(r"(?<![\w'])(?:" + _NEG + r"|wait|stop|without|not yet)(?![\w'])", re.I)
 SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
+# words that read as a negation but are praise ("no changes needed", "can't wait for the team to see it")
+_NOT_A_NO = re.compile(r"(?i)\b(?:no (?:changes?|notes|edits|further (?:changes|notes))(?: needed)?|nothing to change|can'?t wait|cannot wait)\b")
+LINK = re.compile(r"https?://[^\s)>\]\"']+", re.I)
 
 
 def _units(text):
@@ -210,8 +277,16 @@ def _whole_unit(q, text):
     return next((u for u in _units(text) if norm(u) == q), None)
 
 
+def _mask(text):
+    """text with every link replaced by the word "link", so words in a url path never read as a negation."""
+    return LINK.sub(" link ", str(text or ""))
+
+
 def _negated(q, text, whole):
-    """True when a negation precedes the quote in its sentence (or, with whole, appears anywhere in the quoted unit)."""
+    """True when a negation precedes the quote in its sentence (or, with whole, appears anywhere in the quoted unit).
+    Links are masked first, so a url path word ("/no-code-tools") is not a negation."""
+    q = norm(_NOT_A_NO.sub(" ", _mask(q)))
+    text = _NOT_A_NO.sub(" ", _mask(text))
     for u in _units(text):
         nu = norm(u)
         if not nu or q not in nu:
@@ -235,6 +310,21 @@ def _in_window(t, started, now):
     return None
 
 
+PLAIN_YES = re.compile(r"^(?:yes|yep|yeah|yup|approved|ok|okay|sure|confirmed|correct|go ahead|do it|agreed)$", re.I)
+_YES_PART = re.compile(r"^(?:yes|yep|yeah|yup|approved|ok|okay|sure|confirmed|correct|agreed|lgtm|go ahead|go for it|do it|"
+                       r"(?:share|send|post|ship) it|please|pls|thanks|thank you|yes please)$", re.I)
+
+
+def is_yes(text):
+    """True when an answer is a yes and nothing else: "Yes", "Yes please", "Yep, go for it", "lgtm, ship it". Any
+    other word (a condition, a limit, a "but") makes it not a plain yes."""
+    if "?" in str(text or ""):
+        return False   # "Yes?" asks; it does not approve
+    t = norm(text)
+    parts = [x.strip() for x in re.split(r"[,.!;]+|\s+-\s+", t) if x.strip()]
+    return bool(parts) and all(_YES_PART.match(x) for x in parts) and any(not re.match(r"^(?:please|pls|thanks|thank you)$", x) for x in parts)
+
+
 def owner_words(run_dir, ask=None, answers=None, now=None):
     """Every piece of owner text a fact may quote: [(label, text, at, kind)] where kind is 'ask' (the original ask:
     the owner's own words, before the run), 'block' or 'answer' (both at or after the run start, not in the future)."""
@@ -252,7 +342,12 @@ def owner_words(run_dir, ask=None, answers=None, now=None):
     cs = cards(run)
     for a in _answers(ans_p):
         if _in_window(a["at"], started, nw) is None:
-            q = str((cs.get(a["card"]) or {}).get("question") or "")
+            # the card's question is the orchestrator's text: it counts as the owner's words only when the answer is a
+            # plain yes ("No" to "Move phase 2 to Feb 2?" never makes Feb 2 an owner date)
+            q = str((cs.get(a["card"]) or {}).get("question") or "") if is_yes(a["text"]) else ""
+            if re.search(r"(?i)\bor\b", q):
+                q = ""   # "Sure" to "Keep Dec 8, or move launch to Feb 2?" picks neither date
+            q = q.rstrip().rstrip("?")   # a plain yes turns the card's question into the owner's statement
             out.append((a["label"], f"{a['text']} {q}".strip(), a["at"], "answer"))
     return out
 
@@ -304,7 +399,7 @@ def find_proposal(run, blocks, item, after_t, card, started, now):
                   f"block in ask.md (or a card in cards.json) when it is put to the owner" + (f" ({'; '.join(tried)})" if tried else ""))
 
 
-def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=None, refs=None, now=None, info=None):
+def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=None, refs=None, now=None, info=None, until=None):
     """(ok, why) for one ok_quote.
 
     item: the id of the proposed item (scope item, constraint, facts row) whose proposal is read from ask.md or
@@ -348,7 +443,7 @@ def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=No
         after_t = prop["at"]
 
     cs = cards(run)
-    seen = []
+    seen, found = [], []
     for a in ans:
         if not _match(q, a["text"], short):
             continue
@@ -374,9 +469,13 @@ def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=No
         if a["at"] < after_t:
             seen.append(f"{a['label']} (at {a['at'].isoformat()}, before {after_t.isoformat()})")
             continue
+        why = f"matches {a['label']} (owner answer at {a['at'].isoformat()}, after {after_t.isoformat()})"
+        if refs:
+            found.append((a["at"], -1, {"kind": "answer", "answer": a}, why))
+            continue
         if info is not None:
             info.update(kind="answer", answer=a)
-        return True, f"matches {a['label']} (owner answer at {a['at'].isoformat()}, after {after_t.isoformat()})"
+        return True, why
     for b in owner_blocks:
         if refs:
             # a share or budget OK is a whole line or sentence of the block, and that line names what it approves
@@ -391,7 +490,7 @@ def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=No
             if _negated(q, text, True):
                 seen.append(f"{hit} (it holds a negation: the owner said no, or not yet)")
                 continue
-            if not (_has_ref(text, refs) or _has_ref(b["ref"], refs)):
+            if not (_has_ref(text, refs) or _is_ref(b["ref"], refs)):
                 seen.append(f"{hit} (that line does not name what it approves: {_refs_text(refs)}; neither does the block's header link)")
                 continue
         else:
@@ -417,9 +516,25 @@ def check(quote, run_dir, ask=None, answers=None, after=None, card=None, item=No
         if b["at"] < after_t:
             seen.append(f"{hit} (at {b['at'].isoformat()}, before {after_t.isoformat()})")
             continue
+        why = f"matches {hit} (owner {b['kind']} at {b['at'].isoformat()}, after {after_t.isoformat()})"
+        if refs:
+            found.append((b["at"], b["idx"], {"kind": "block", "block": b, "unit": text}, why))
+            continue
         if info is not None:
-            info.update(kind="block", block=b, unit=text if refs else None)
-        return True, f"matches {hit} (owner {b['kind']} at {b['at'].isoformat()}, after {after_t.isoformat()})"
+            info.update(kind="block", block=b, unit=None)
+        return True, why
+    until_t = parse_time(until) if until else None
+    if until_t is not None:
+        late = [f for f in found if f[0] is not None and f[0] > until_t]
+        found = [f for f in found if f not in late]
+        seen += [f"{x[2].get('answer', x[2].get('block', {})).get('label', '?')} (after the share was made at {until_t.isoformat()})" for x in late]
+    if found:
+        # a share or budget OK: the NEWEST owner word that matches decides (the owner may say the same yes again
+        # after a "wait"), so later stops are checked from there
+        at, _i, got, why = max(found, key=lambda x: (x[0], x[1]))
+        if info is not None:
+            info.update(got)
+        return True, why
     if seen:
         return False, f"ok_quote matches owner words that cannot approve this: {'; '.join(seen)}"
     return False, (f"ok_quote is not the owner's words: no owner block of {ask_p.name} and no answer in {ans_p.name} "
@@ -431,58 +546,149 @@ SHARE_VERB = re.compile(r"(?<![\w'])(?:shar(?:e|es|ed|ing)|sen(?:d|ds|t|ding)|po
                         r"go[\s-]+ahead|good to go)(?![\w'])", re.I)
 
 
-def share_check(quote, run_dir, after, refs, ask=None, answers=None, now=None):
-    """(ok, why) for an OK to share a copy with people other than the owner (G14). On top of check(quote, refs=...):
-      - the whole owner block that holds the quote has no negation ("wait", "stop", "not yet", "do not ..."), nor
-        does the whole answer;
-      - a quote from an ask.md block says to share it (share, send, post, ship, go ahead); an answer passes only as
-        the answer to a card made for that share (check() already requires the card to name the copy);
-      - no LATER owner block or answer that names the same copy holds a negation: the newest owner word on that
-        copy decides (quote the newer OK when the owner said yes again)."""
-    info = {}
-    ok, why = check(quote, run_dir, ask=ask, answers=answers, after=after, refs=refs, now=now, info=info)
-    if not ok:
-        return ok, why
+# phrases that stop a share (used to read cards and answers)
+SHARE_STOP = re.compile(r"(?<![\w'])(?:wait|not yet|stop|hold|hang on|pause[ds]?|nvm|never ?mind|scratch that|cancel|undo|"
+                        r"changed my mind|on second thought|unshare|take (?:it|that|this) down|pull (?:it|that|this)|"
+                        r"(?:keep|kept|stays?|leave) (?:it |this |that )?(?:internal|private|quiet)|embargo(?:ed)?|confidential)(?![\w'])", re.I)
+# who --may-share AUDIENCE names: "stakeholders" and "the team" are one audience; anything else (a channel, the
+# public, a person) is its own and must be the card's audience word for word
+TEAM_AUDIENCE = r"(?:the )?(?:team|stakeholders?)"
+PLAIN_AUDIENCES = {"stakeholders", "stakeholder", "team", "the team"}
+
+
+def _share_stop(text):
+    """True when text (links masked) holds a stop phrase or a negation."""
+    t = norm(_mask(text))
+    return bool(NEGATION_SHARE.search(t) or SHARE_STOP.search(t))
+
+
+def _names_other(text, refs, copies=()):
+    """True when text names a known OTHER copy (a url in published.json or cards.json that is not one of refs)."""
+    return any(_has_ref(text, [c]) and not _has_ref(c, refs) for c in copies or ())
+
+
+def _foreign_link(text, copies=()):
+    """True when text holds a link that is not a known copy (a doc, a ticket, a thread)."""
+    return any(not _has_ref(u, list(copies or ())) for u in LINK.findall(str(text or "")))
+
+
+def _block_units(b):
+    """(label, sentence) for every sentence of every line of an ask.md block."""
+    return [(lab, u) for lab, l in b["lines"] for u in (SENTENCE_END.split(l) or [l]) if u.strip()]
+
+
+def share_card_question(url, audience):
+    """The one card question a share OK may answer: "Share <url> with <audience>?"."""
+    return f"Share {url} with {audience}?"
+
+
+def _is_share_card(question, refs, audience):
+    """True when a card's question is exactly "Share <url> with <audience>?" for one of refs and this audience
+    (stakeholders and the team are the same audience). Nothing else: no "Do not share ...", no "... once legal
+    signs off?", no other audience."""
+    q = norm(_mask(question))
+    m = re.fullmatch(r"share link with (.+?)\??", q)
+    links = LINK.findall(str(question))
+    if not m or len(links) != 1 or not any(isinstance(r, str) and _same_url(links[0], r) for r in refs or []):
+        return False   # the card's one link IS the copy (not a page that carries the copy's url in its query)
+    want = norm(audience or "stakeholders")
+    got = m.group(1).strip()
+    if want in PLAIN_AUDIENCES:
+        return re.fullmatch(TEAM_AUDIENCE, got) is not None
+    return got == want
+
+
+def share_check(quote, run_dir, after, refs, ask=None, answers=None, now=None, audience=None, copies=(), until=None):
+    """(ok, why) for an OK to share ONE copy (refs: its url) with `audience` (G14).
+
+    The OK is a decision card, never free text: cards.json holds a card whose question is exactly
+    "Share <url> with <audience>?" (share_card_question) and answers.json holds the owner's answer to it, a yes and
+    nothing else (is_yes: "Yes", "Yes please", "lgtm, ship it"), given after the copy's published_at (and, with
+    `until`, before the share was made). An owner chat message ("<url> looks good, share it") is a reason to put the
+    card, not the OK itself: free text can hide a condition, a limit, a later "but" or another audience.
+
+    The newest owner word decides: any LATER owner message or answer (before `until`; relays, bare strings and
+    blocks with an unreadable time included) refuses it, unless it is a plain yes. Owner chat after the yes ("make
+    the hero bigger", "hold on", "the other page has the same bug") means: ask again. copies: kept for callers."""
     run = Path(run_dir).expanduser()
+    cs = cards(run)
+    hint = f"Put the card {share_card_question(_refs_text(refs), audience or 'stakeholders')!r} and quote the owner's yes"
+    ans_file = Path(answers).expanduser() if answers else run / "answers.json"
+    after_t, until_q = parse_time(after), (parse_time(until) if until else None)
+    started, nw = started_at(run), _now(now)
+    if after_t is None:
+        return False, f"no time to come after (the copy's published_at). {hint}"
+    # the OK: the NEWEST owner answer that is a plain yes (the whole answer, equal to the quote) to a card shaped
+    # exactly "Share <url> with <audience>?", made before the answer, given strictly after the copy was published
+    # (and before the share, with until), within the run and not in the future
+    cands, seen = [], []
+    for x in _answers(ans_file):
+        c = cs.get(x["card"]) or {}
+        made = parse_time(c.get("created_at"))
+        if not _is_share_card(str(c.get("question") or ""), refs, audience):
+            continue
+        if norm(x["text"]) != norm(quote) or not is_yes(x["text"]) or x.get("extra"):
+            seen.append(f"{x['label']} ({x['text'][:40]!r} is not the quoted plain yes)")
+            continue
+        if x["at"] is None or made is None or x["at"] < made:
+            seen.append(f"{x['label']} (no time, or dated before card {x['card']} was made)")
+            continue
+        if x["at"] <= after_t or (until_q is not None and x["at"] > until_q) or _in_window(x["at"], started, nw):
+            seen.append(f"{x['label']} (at {x['at'].isoformat()}: not after the copy's published_at {after_t.isoformat()}, after the share, "
+                        f"or outside the run)")
+            continue
+        cands.append(x)
+    if not cands:
+        ok, why = check(quote, run_dir, ask=ask, answers=answers, after=after, refs=refs, now=now)
+        if ok:
+            why = "an owner chat message or an answer to another card is not a share OK"
+        return False, f"no owner yes to the share card matches the quote ({'; '.join(seen) or why}). {hint}"
+    a = max(cands, key=lambda x: x["at"])
+    why = f"matches {a['label']} (owner yes to card {a['card']} at {a['at'].isoformat()}, after {after_t.isoformat()})"
     ask_p = Path(ask).expanduser() if ask else run / "ask.md"
     ans_p = Path(answers).expanduser() if answers else run / "answers.json"
     _original, blocks = ask_blocks(ask_p)
-    if info["kind"] == "block":
-        b = info["block"]
-        neg = next((l for _lab, l in b["lines"] if NEGATION_SHARE.search(norm(l))), None)
-        if neg is not None:
-            return False, (f"{b['label']}: the owner block that holds the quote also says {neg.strip()[:80]!r} (a negation, wait, stop "
-                           f"or not yet): the owner did not clearly OK the share. Put a decision card for the share and quote the answer")
-        if not SHARE_VERB.search(str(info.get("unit") or "")):
-            return False, (f"{b['label']}: the quoted words approve the work but do not say to share it (no share, send, post, ship "
-                           f"or go ahead): \"looks good\" is not an OK to share. Put a decision card for the share and quote the answer")
-        t0, idx0 = b["at"], b["idx"]
-    else:
-        a = info["answer"]
-        if NEGATION_SHARE.search(norm(a["text"])):
-            return False, f"{a['label']}: the owner's answer holds a negation, wait, stop or not yet: it is not an OK to share"
-        t0, idx0 = a["at"], None
-    cs = cards(run)
+    copies = [str(x) for x in (copies or [])] + [str(x.get("url")) for x in cs.values() if x.get("url")]
+    until_t = parse_time(until) if until else None
+    t0 = a["at"]
+
+    def in_window(t):
+        # at or after the yes (an owner word stamped the same minute counts too), and before the share was made
+        return (t0 is None or t >= t0) and (until_t is None or t <= until_t)
+
+    # an owner word with no readable time counts as later when it sits below the yes in its file: below the copy of
+    # the yes in ask.md ("## answer | owner | <at> | card <id>"), or else below the last owner block dated at or
+    # before the yes; in answers.json, below the yes. With no such anchor it counts as later (the safe side).
+    logged = [b["idx"] for b in blocks if is_owner_loose(b["who"]) and b["kind"] == "answer" and _names(b["ref"], a["card"])
+              and b["at"] is not None and b["at"] == a["at"]]
+    anchor = max(logged) if logged else max([b["idx"] for b in blocks if is_owner_loose(b["who"]) and b["at"] is not None and t0 is not None
+                                             and b["at"] <= t0] or [-1])
+    ans_idx = int(str(a["label"]).rsplit("#", 1)[-1]) if "#" in str(a["label"]) else 0
+
     for b in blocks:
-        if not is_owner(b["who"]) or b["kind"] in NOT_WORDS:
+        if not is_owner_loose(b["who"]):
             continue
-        later = (idx0 is not None and b["idx"] > idx0) or (b["at"] is not None and t0 is not None and b["at"] > t0)
-        if not later:
+        if b["at"] is None:
+            if anchor >= 0 and b["idx"] < anchor:
+                continue
+        elif not in_window(b["at"]):
             continue
-        names = _has_ref(b["ref"], refs) or any(_has_ref(l, refs) for _x, l in b["lines"])
-        neg = next((l for _x, l in b["lines"] if NEGATION_SHARE.search(norm(l))), None)
-        if names and neg is not None:
-            return False, (f"{b['label']}: a later owner block on {_refs_text(refs)} says {neg.strip()[:80]!r}; the newest owner word "
-                           f"on that copy decides, and it is not a yes")
-    for a in _answers(ans_p):
-        if info["kind"] == "answer" and a["label"] == info["answer"]["label"]:
+        if is_yes(" ".join(l for _x, l in b["lines"])):
+            continue   # another plain yes (such as the same answer copied into ask.md) takes nothing back
+        return False, (f"{b['label']}: the owner wrote again after the yes ({' '.join(l for _x, l in b['lines']).strip()[:80]!r}); "
+                       f"the newest owner word decides. {hint} again")
+    for x in _answers(ans_p, loose=True):
+        if x["label"] == a["label"]:
             continue
-        if a["at"] is None or t0 is None or a["at"] <= t0:
+        if x["at"] is None:
+            if int(str(x["label"]).rsplit("#", 1)[-1]) < ans_idx:
+                continue
+        elif not in_window(x["at"]):
             continue
-        c = cs.get(a["card"]) or {}
-        if (_has_ref(json.dumps(c), refs) or _has_ref(a["text"], refs)) and NEGATION_SHARE.search(norm(a["text"])):
-            return False, (f"{a['label']}: a later owner answer on {_refs_text(refs)} says {a['text'][:80]!r}; the newest owner word "
-                           f"on that copy decides, and it is not a yes")
+        if is_yes(x["text"]) and not x.get("extra"):
+            continue   # another plain yes takes nothing back
+        return False, (f"{x['label']}: the owner answered card {x['card'] or '?'} after the yes ({x['text'][:60]!r}); the newest owner "
+                       f"word decides. {hint} again")
     return True, why
 
 
@@ -514,7 +720,7 @@ def _self_test():
         "OK, cut the CSV export for now, we can add it later.\n\n"
         "## proposal | orchestrator | 2026-12-01T08:45:00-06:00 | s2\n"
         "back-dated proposal appended after the owner's 09:00 line\n\n"
-        "## follow-up | owner | 2026-12-01T12:30:00-06:00 | https://pages.example/a\n"
+        "## follow-up | owner | 2026-12-01T12:30:00-06:00 | https://chat.example/thread/1\n"
         "the pricing table on the other page looks good, ship it\n"
         "https://pages.example/a looks good, share it with the team\n\n"
         "## follow-up | owner | 2030-01-01T09:00:00-06:00 | thread\n"
@@ -569,7 +775,7 @@ def _self_test():
         # #4: an OK for a share must name what it approves
         ("looks good, ship it", "2026-12-01T12:00:00-06:00", None, None, ["https://pages.example/zzz"], False),
         ("https://pages.example/a looks good, share it with the team", "2026-12-01T12:00:00-06:00", None, None, ["https://pages.example/a"], True),
-        ("the pricing table on the other page looks good, ship it", "2026-12-01T12:00:00-06:00", None, None, ["https://pages.example/a"], True),
+        ("the pricing table on the other page looks good, ship it", "2026-12-01T12:00:00-06:00", None, None, ["https://pages.example/a"], False),  # a thread header link names nothing
         ("approved", "2026-12-01T11:00:00-06:00", None, None, ["https://pages.example/b"], True),
         ("approved", "2026-12-01T11:00:00-06:00", None, None, ["https://pages.example/a"], False),
         ("looks good, share it with the team", "2026-12-01T13:00:00-06:00", None, None, ["https://pages.example/a"], False),  # before the share
