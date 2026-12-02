@@ -39,6 +39,9 @@ def main(argv):
     if len(argv) < 2:
         print(__doc__)
         return 2
+    if argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     path, files, ask, answers, i, in_files = argv[1], [], None, None, 2, False
     while i < len(argv):
         a = argv[i]

@@ -96,7 +96,7 @@ delivery:
   team: "<team doc surface>"
   decisions: "<decision pack skill, if any>"
   deliver_within_minutes: 15
-  open_command: "<how to open the review page for the owner>"
+  open_command: "<how to open the review page for the owner; <file> is the page>"   # run only by scripts/open-review.py: once, never for smoke, test or headless runs
 
 messaging:
   post_tool: "<tool that posts as the owner>"

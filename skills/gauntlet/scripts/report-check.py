@@ -49,6 +49,14 @@ Fails (exit 1) when:
     before it in published.json (the owner sees it first, then OKs it, then stakeholders);
   - a post has no text file, or any entry's text names a freeze or deadline with a weekday or date that
     disagrees with RUN/ground-truth/freeze.json (date-check.py events; #80).
+  - RUN/orchestration.json is missing, or says mode "inline" without reason workflow_tool_absent or
+    workflow_start_failed and its verbatim evidence (/gauntlet is the opt-in to workflows; size s never justifies
+    inline), or says mode "workflow" with no RUN/workflow.js or RUN/skills.json;
+  - a copy or comms run (tracks from orchestration.json, the result, or --track in ask.md) has no skills.json entry
+    for role voice (voice_key, real samples, specific `changed`) or role humanize (specific `changed` and `proof`);
+  - the run reached a preview (PASS, PASS_WITH_RESIDUALS, HELD, or any run with must_open images or drafts, BLOCKED
+    included) and RUN/review/index.html is missing, is not a real page, shows no image while must_open is not
+    empty, or points at an image that does not exist.
 Prints {ok, must_open, opened, problems}. G11 (#32 "nobody looked"), G14 (#113).
 """
 import hashlib
@@ -56,6 +64,7 @@ import importlib.util
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.dont_write_bytecode = True   # never leave __pycache__ (with this machine's paths) inside the plugin
@@ -99,6 +108,130 @@ def event_problems(run, texts):
         probs, _n = dc.event_problems(dc._windows(fz), [p], review=rv)
         REVIEW.extend(f"{x['file']}: '{x['text']}' says {x['says']}; unclear whether it names the {x['event']} (if it does: {x['expected']}). A person decides; never auto-correct it" for x in rv)
         out += [f"{x['file']}: '{x['text']}' says {x['says']} for the {x['event']}, but it is {x['expected']} (owner: {x['quote']!r})" for x in probs]
+    return out
+
+
+INLINE_REASONS = {"workflow_tool_absent", "workflow_start_failed"}
+COPY_TRACKS = {"copy", "comms"}
+COPY_ROLES = ("voice", "humanize")
+# statuses that stop before anything is drafted for the owner to look at: no review page is owed yet
+PRE_PREVIEW = {"NEEDS_OWNER", "AWAITING_PICK", "AWAITING_COST_OK", "STEER"}
+
+
+def _skill_proof():
+    spec = importlib.util.spec_from_file_location("skill_proof", Path(__file__).resolve().parent / "skill-proof.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _words(s):
+    return len({w.lower() for w in re.findall(r"[A-Za-z0-9]{2,}", str(s or ""))})
+
+
+def orchestration_problems(run):
+    """Gap 1: the run says how it was orchestrated. /gauntlet is the opt-in to workflows, so a run is inline only
+    when the Workflow tool was absent or failed to start, with the evidence saved verbatim."""
+    o = load(run / "orchestration.json", "_")
+    if not isinstance(o, dict):
+        return [f"no {run}/orchestration.json: record how the run was orchestrated (mode workflow, or inline with an allowed reason)"], {}
+    mode = str(o.get("mode") or "").strip().lower()
+    out = []
+    if mode == "workflow":
+        if not (run / "workflow.js").exists():
+            out.append("orchestration.json says workflow but there is no workflow.js in the run folder (copy the template there and run that copy)")
+        if not (run / "skills.json").exists():
+            out.append("orchestration.json says workflow but there is no skills.json (the template's package step writes it from its skill log)")
+    elif mode == "inline":
+        reason = str(o.get("reason") or "").strip()
+        if reason not in INLINE_REASONS:
+            out.append(f"inline run with reason {reason!r}: /gauntlet is the opt-in to workflows, so only "
+                       f"{sorted(INLINE_REASONS)} allow inline (size s, a small ask, speed or cost never do)")
+        if not str(o.get("evidence") or "").strip():
+            out.append("inline run with no evidence: save the ToolSearch result or the Workflow error verbatim as evidence")
+    else:
+        out.append(f"orchestration.json mode is {mode or 'missing'!r}; it must be \"workflow\" or \"inline\"")
+    return out, o
+
+
+def tracks_of(orch, result, run=None):
+    """Tracks from orchestration.json, else the result, else the --track flags in the verbatim ask."""
+    raw = orch.get("tracks") or orch.get("track") or (result.get("track") if isinstance(result, dict) else None) or []
+    raw = raw if isinstance(raw, list) else re.split(r"[,\s]+", str(raw))
+    out = {str(x).strip().lower() for x in raw if str(x).strip()}
+    ask = run / "ask.md" if run else None
+    if not out and ask and ask.exists():
+        first = re.split(r"\n## ", ask.read_text(encoding="utf-8", errors="replace"), maxsplit=1)[0]
+        for m in re.finditer(r"--track[ =]([A-Za-z,]+)", first):
+            out |= {x.lower() for x in m.group(1).split(",") if x}
+    return out
+
+
+def copy_skill_problems(run, tracks):
+    """Gap 2: a copy or comms run must carry voice (key + real samples) and humanize proof in skills.json."""
+    if not tracks & COPY_TRACKS:
+        return []
+    sk = load(run / "skills.json", "skills")
+    entries = [e for e in (sk if isinstance(sk, list) else []) if isinstance(e, dict)]
+    sp = _skill_proof()
+    started = run / ".started"
+    since = started.stat().st_mtime if started.exists() else None
+    out = []
+
+    def artifact_ok(e):
+        a = str(e.get("artifact") or "").strip()
+        if not a or a.startswith(("http://", "https://")):
+            return True
+        f = norm(a, run)
+        return f.exists() and (since is None or f.stat().st_mtime >= since)
+
+    for role in COPY_ROLES:
+        hits = [e for e in entries if str(e.get("role", "")).strip().lower() == role]
+        if not hits:
+            out.append(f"{'/'.join(sorted(tracks & COPY_TRACKS))} run with no {role} entry in skills.json: copy tracks must run the "
+                       f"{role} skill (profile skills.{'voice' if role == 'voice' else 'humanize'}) and record its proof")
+            continue
+        if role == "voice":
+            good = [e for e in hits if str(e.get("voice_key") or "").strip() and isinstance(e.get("samples"), list) and e["samples"]
+                    and all(isinstance(s, dict) and len(str(s.get("source") or "").strip()) >= 8 for s in e["samples"])
+                    and sp.specific(e.get("changed")) and artifact_ok(e)]
+            if not good:
+                out.append("voice entry in skills.json has no voice_key, no real samples [{source, register}], a vague `changed`, "
+                           "or an artifact older than the run: run the voice skill with its key and real samples")
+        else:
+            good = [e for e in hits if sp.specific(e.get("changed")) and sp.specific(e.get("proof")) and artifact_ok(e)]
+            if not good:
+                out.append("humanize entry in skills.json has vague `changed`/`proof` or an artifact older than the run: "
+                           "run the humanize skill on the final copy and record what it changed")
+    return out
+
+
+def review_page_problems(run, result, must):
+    """Gap 3: every run that reaches a preview delivers review/index.html, BLOCKED ones included."""
+    status = str(result.get("status") or "").strip().upper() if isinstance(result, dict) else ""
+    if status in PRE_PREVIEW and not must:
+        return []   # stopped before anything was shown; a pick sheet or directions with images still owes the page
+    drafted = any((run / d).is_dir() and any((run / d).iterdir()) for d in ("drafts", "designs", "build"))
+    reached = status in {"PASS", "PASS_WITH_RESIDUALS", "HELD"} or bool(must) or drafted \
+        or bool(isinstance(result, dict) and (result.get("final") or result.get("review")))
+    if not reached:
+        return []
+    index = run / "review" / "index.html"
+    if not index.exists():
+        return [f"the run reached a preview ({status or 'no status'}) but there is no {index}: build the review page "
+                f"(references/deliverables.md), BLOCKED runs included"]
+    html = index.read_text(encoding="utf-8", errors="replace")
+    out = []
+    if not re.search(r"<(html|body)\b", html, re.I) or _words(re.sub(r"<[^>]+>", " ", html)) < 20:
+        out.append(f"{index} is not a real review page (no <html>/<body> or under 20 distinct words)")
+    srcs = re.findall(r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"']", html, re.I)
+    if must and not srcs:
+        out.append(f"{index} shows no images, but the run made {len(must)} the owner must see")
+    for s in srcs:
+        if s.startswith(("data:", "http://", "https://")):
+            continue
+        if not (index.parent / urllib.parse.unquote(urllib.parse.urlsplit(s).path)).exists():
+            out.append(f"{index}: image {s} does not exist (relative to review/)")
     return out
 
 
@@ -338,8 +471,89 @@ def _self_test():
     if ok:
         bad += 1
         print("FAIL a yes after the share was made does not count")
+    bad += _self_test_shape()
     print("report-check self-test: ok" if not bad else f"report-check self-test: {bad} failure(s)")
     return 1 if bad else 0
+
+
+def _self_test_shape():
+    """Smoke-run gaps (2026-12-02): inline without an allowed reason, a copy track with no voice or humanize proof,
+    and a run that reached a preview with no review page each fail the report gate; a clean run passes."""
+    import contextlib
+    import io
+    import tempfile
+    png = bytes.fromhex("89504e470d0a1a0a")
+    prose = ("Recommendation: keep option A. The owner sees the new line beside the old one at desktop and phone width, "
+             "with judge scores by round, findings, skills with proof and the one decision left to make.")
+    page = f"<!doctype html><html><body><p>{prose}</p><img src=\"shots/after.png\"></body></html>"
+    voice = {"role": "voice", "skill": "voice-skill", "voice_key": "K", "samples": [{"source": "live site page /pricing", "register": "brand_page"}],
+             "changed": "rewrote the 404 line in the live site register, cut two filler words", "proof": "stylometry within range of three samples"}
+    human = {"role": "humanize", "skill": "humanizer", "changed": "removed one AI tell from the final 404 line and the review page",
+             "proof": "flagged 'to find your way' as filler and cut it from the final line"}
+
+    def make(orch, skills, status="BLOCKED", index=page, shots=True):
+        r = Path(tempfile.mkdtemp())
+        (r / ".started").write_text("")
+        (r / "review" / "shots").mkdir(parents=True)
+        (r / "drafts").mkdir()
+        (r / "drafts" / "final.html").write_text("<p>x</p>")
+        must = []
+        if shots:
+            f = r / "review" / "shots" / "after.png"
+            f.write_bytes(png)
+            must = [str(f)]
+            (r / "review" / "opened.json").write_text(json.dumps([{"path": str(f), "sha256": sha(f), "note": "after shot shows the new line clearly", "ok": True}]))
+        (r / "review" / "result.json").write_text(json.dumps({"status": status, "must_open": must}))
+        if orch is not None:
+            (r / "orchestration.json").write_text(json.dumps(orch))
+            if orch.get("mode") == "workflow":
+                (r / "workflow.js").write_text("export const meta = {}")
+        if skills is not None:
+            (r / "skills.json").write_text(json.dumps(skills))
+        if index is not None:
+            (r / "review" / "index.html").write_text(index)
+        return r
+
+    wf = {"mode": "workflow", "template": "copy-gauntlet.js", "tracks": ["copy"], "size": "s", "tool_check": "select:Workflow loaded"}
+    cases = [
+        ("clean workflow copy run", make(wf, [voice, human]), True, ""),
+        ("no orchestration record", make(None, [voice, human]), False, "orchestration.json"),
+        ("inline because size s", make({"mode": "inline", "reason": "size s", "evidence": "small ask so ran it inline", "tracks": ["copy"]}, [voice, human]),
+         False, "only"),
+        ("inline, tool absent with evidence", make({"mode": "inline", "reason": "workflow_tool_absent",
+                                                   "evidence": "ToolSearch select:Workflow returned no matching tools", "tracks": ["copy"]}, [voice, human]), True, ""),
+        ("inline, allowed reason but no evidence", make({"mode": "inline", "reason": "workflow_start_failed", "evidence": "", "tracks": ["copy"]}, [voice, human]),
+         False, "evidence"),
+        ("workflow mode with no workflow.js", None, False, "workflow.js"),
+        ("copy run skipped voice and humanize (the smoke run)", make(wf, [{"role": "copy", "skill": "copywriting", "changed": "wrote the line", "proof": "x"}]),
+         False, "no voice entry"),
+        ("copy run with voice but no humanize", make(wf, [voice]), False, "no humanize entry"),
+        ("voice with no samples", make(wf, [voice | {"samples": []}, human]), False, "real samples"),
+        ("vague humanize proof", make(wf, [voice, human | {"proof": "ran it", "changed": "done"}]), False, "humanize entry"),
+        ("build run needs no voice", make(wf | {"tracks": ["build"]}, []), True, ""),
+        ("BLOCKED run with shots but no review page (the smoke run)", make(wf, [voice, human], index=None), False, "review page"),
+        ("a percent-encoded image path that exists", make(wf, [voice, human], index=page.replace("after.png", "after%2Epng?v=1")), True, ""),
+        ("review page pointing at a missing image", make(wf, [voice, human], index=page.replace("after.png", "gone.png")), False, "does not exist"),
+        ("NEEDS_OWNER owes no review page", make(wf, [voice, human], status="NEEDS_OWNER", index=None, shots=False), True, ""),
+        ("AWAITING_PICK with a sheet to look at owes the page", make(wf, [voice, human], status="AWAITING_PICK", index=None), False, "review page"),
+        ("inline with a short verbatim error", make({"mode": "inline", "reason": "workflow_start_failed", "evidence": "Service unavailable",
+                                                     "tracks": ["copy"]}, [voice, human]), True, ""),
+    ]
+    r = make(None, [])
+    (r / "ask.md").write_text("## ask | owner | 2026-12-02T13:37:00-06:00 | /gauntlet\n--track copy --size s rewrite the line\n")
+    cases.append(("no record: the copy track is read from ask.md", r, False, "no voice entry"))
+    r = make(wf, [voice, human])
+    (r / "workflow.js").unlink()
+    cases[5] = (cases[5][0], r, False, "workflow.js")
+    bad = 0
+    for name, run, want, needle in cases:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            rc = main(["report-check.py", str(run)])
+        out = buf.getvalue()
+        if (rc == 0) != want or (needle and needle not in out):
+            bad += 1
+            print(f"FAIL {name}: rc={rc} want_ok={want} needle={needle!r}\n{out[:600]}")
+    return bad
 
 
 def main(argv):
@@ -363,6 +577,10 @@ def main(argv):
     else:
         must = [str(x) for x in (result.get("must_open") or [])] if isinstance(result, dict) else []
     index = run / "review" / "index.html"
+    orch_problems, orch = orchestration_problems(run)
+    problems += orch_problems
+    problems += copy_skill_problems(run, tracks_of(orch, result, run))
+    problems += review_page_problems(run, result, must)
     if not must and index.exists() and re.search(r"\.png\b", index.read_text(encoding="utf-8", errors="replace"), re.I):
         problems.append("must_open is empty but the review page shows PNGs: the package step did not list its final images")
 

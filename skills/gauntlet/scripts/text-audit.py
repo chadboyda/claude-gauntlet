@@ -1655,8 +1655,34 @@ def _self_test():
     os.chmod(bk, 0o644)
     bk.write_text("<p>Webinar Mar 3.</p>")
     expect("changed intake backup refused", not intake_backups(str(facts), quiet=True))
+    # every subcommand answers -h/--help with its own usage and exit 0, never a traceback (smoke run: lint --help crashed)
+    import contextlib
+    import io
+    for sub in ("words", "headings", "protected", "date-guard", "snapshot", "kept-dates", "facts-baseline", "facts-guard",
+                "lint", "dates", "screens", "noise", "brief-limits"):
+        for flag in ("--help", "-h"):
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    rc = main(["text-audit.py", sub, flag])
+            except Exception as ex:  # noqa: BLE001
+                rc = f"raised {type(ex).__name__}: {ex}"
+            expect(f"{sub} {flag} prints its usage", rc == 0 and f"text-audit.py {sub}" in buf.getvalue())
     print("text-audit self-test: ok" if not bad else f"text-audit self-test: {bad} failure(s)")
     return 1 if bad else 0
+
+
+def sub_help(cmd):
+    """The usage block for one subcommand (its lines in __doc__), or the whole usage when cmd is unknown."""
+    lines, out, on = __doc__.splitlines(), [], False
+    for ln in lines:
+        if ln.startswith("  text-audit.py "):
+            on = ln.split()[1] == cmd
+        elif on and ln.strip() and not ln.startswith("  "):
+            on = False
+        if on:
+            out.append(ln)
+    return "Usage:\n" + "\n".join(out) if out else __doc__
 
 
 def main(argv):
@@ -1666,6 +1692,9 @@ def main(argv):
     cmd, rest = argv[1], argv[2:]
     if cmd == "--self-test":
         return _self_test()
+    if "-h" in rest or "--help" in rest:
+        print(sub_help(cmd))
+        return 0
     if cmd == "words" and rest:
         return cmd_words(rest)
     if cmd == "headings" and len(rest) == 2:

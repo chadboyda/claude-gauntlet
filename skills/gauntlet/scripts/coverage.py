@@ -29,6 +29,9 @@ def main(argv):
     if len(argv) < 2:
         print(__doc__)
         return 2
+    if argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0
     scope_path, out, page, not_done, i = argv[1], None, None, [], 2
     ask = answers = None
     while i < len(argv):
