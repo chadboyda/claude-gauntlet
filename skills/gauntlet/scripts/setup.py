@@ -98,6 +98,8 @@ def _skills_in(d, prefix=""):
         if sub.name.startswith(".") or not md.exists():
             continue
         fm = _frontmatter(md)
+        if fm.get("disable-model-invocation", "").lower() == "true":
+            continue  # the Skill tool cannot run it, so it can never fill a role
         name = fm.get("name") or sub.name
         out[f"{prefix}{name}"] = fm.get("description", "")
     return out
@@ -143,7 +145,9 @@ def scan(project=None, registry=None):
             cmds = root / "commands"
             if cmds.is_dir():
                 for c in sorted(cmds.glob("*.md")):
-                    found[f"{plugin}:{c.stem}"] = _frontmatter(c).get("description", "")
+                    cfm = _frontmatter(c)
+                    if cfm.get("disable-model-invocation", "").lower() != "true":
+                        found[f"{plugin}:{c.stem}"] = cfm.get("description", "")
     for b in reg.get("claude_code_builtins", []):
         found.setdefault(b, "Claude Code built-in")
     return found
@@ -509,7 +513,11 @@ def self_test():
         h = root / "skills/my-humanizer"
         h.mkdir(parents=True)
         (h / "SKILL.md").write_text("---\nname: my-humanizer\ndescription: removes ai tells from text\n---\n")
+        nd = root / "skills/no-model-humanize"
+        nd.mkdir(parents=True)
+        (nd / "SKILL.md").write_text("---\nname: no-model-humanize\ndescription: humanize text\ndisable-model-invocation: true\n---\n")
         installed = scan(None, reg)
+        check("a skill the model cannot invoke is not a candidate", "no-model-humanize" not in installed)
         m = match(installed, {"voice": "my-voice", "craft": "<design critique skill>"}, reg)
         check("registry option found in an installed plugin", m["intent"] == {"skill": "intent:intent", "how": "registry"})
         check("registry option for copy found", m["copy"]["skill"] == "marketing-skills:copywriting")
