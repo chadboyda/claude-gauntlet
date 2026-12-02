@@ -38,7 +38,9 @@ export async function launch() {
   if (!bin) throw new Error('gauntlet: no Chrome or Chromium found; set CHROME_PATH')
   const dir = mkdtempSync(join(tmpdir(), 'gauntlet-cdp-'))
   const proc = spawn(bin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--no-first-run',
-    '--no-default-browser-check', '--hide-scrollbars', '--disable-gpu', '--force-color-profile=srgb', 'about:blank'],
+    '--no-default-browser-check', '--hide-scrollbars', '--disable-gpu', '--force-color-profile=srgb',
+    // never touch the OS keychain or password store: a headless capture must not raise a Keychain prompt on the owner's screen
+    '--use-mock-keychain', '--password-store=basic', 'about:blank'],
   { stdio: ['ignore', 'ignore', 'pipe'] })
   const wsUrl = await new Promise((res, rej) => {
     let buf = ''
