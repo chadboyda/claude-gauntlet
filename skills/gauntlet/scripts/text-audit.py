@@ -45,10 +45,9 @@ Usage:
                                                   the only backups that count as the owner's page from then on.
                                                   Every call prints intake_manifest_rows, intake_manifest_sha256
                                                   and started_at (the run start) for the orchestrator to keep;
-                                                  exit 2 on a first call with no .started. Append-only: a later
-                                                  call adds only rows whose quote is part of the owner's own
-                                                  words and holds EVERY date of the row's value (never a source that pads
-                                                  an owner line with more text), and never changes or drops a
+                                                  exit 2 on a first call with no .started, or once review/, designs/ or drafts/ exist. Append-only: a later
+                                                  call adds only rows a yes to a date card sets (card + quote),
+                                                  measured rows with their evidence, or intake-backup rows, and never changes or drops a
                                                   recorded row
   text-audit.py facts-guard FACTS.json [--baseline BASELINE.json] [--expect-rows N --expect-sha SHA]
                       [--expect-manifest-rows N --expect-manifest-sha SHA] [--expect-started ISO]
@@ -74,9 +73,9 @@ Usage:
   text-audit.py dates --facts FACTS.json [--backup DIR]... FILE...
                                                   calendar dates that are not sourced: agent-estimated dates
                                                   (#84, #110). A facts.json row counts only when it is in the
-                                                  intake baseline, or its quote is part of the owner's own
-                                                  words (an owner block or answer at or after .started, or the
-                                                  original ask) and holds EVERY date of the row's value
+                                                  intake baseline, or a yes to a date card \"Use <date> for
+                                                  <what>?\" sets it (card + quote), or it is a measured row
+                                                  whose evidence holds its dates with their years
                                                   ("Dec 8 to Feb 2" quoting "Launch is Dec 8" never
                                                   counts); never other dates in its claim or source. An
                                                   existing_page row counts only while an INTAKE manifest entry
@@ -206,6 +205,8 @@ def _date_variants(val):
         y, m, d = int(mm[1]), int(mm[2]), int(mm[3])
     elif mm := re.fullmatch(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", v):
         m, d, y = int(mm[1]), int(mm[2]), (int(mm[3]) if mm[3] else None)
+        if y is not None and y < 100:
+            y += 2000   # "12/8/26" is 2026, never a year-less date
     else:
         mm = re.fullmatch(r"([a-z]+)\.? (\d{1,2})(?:st|nd|rd|th)?(?: (\d{4}))?", v) or re.fullmatch(r"(\d{1,2}) ([a-z]+)\.?(?: (\d{4}))?", v)
         if mm:
@@ -266,7 +267,7 @@ MONTH_RE = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July
 # capitalized month names only ("may 5x" is not a date); a clock time right after the date marks a timestamp
 DATE_PATTERNS = [
     re.compile(r"\b(" + MONTH_RE + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"),
-    re.compile(r"\b(\d{1,2})\s+(" + MONTH_RE + r")\b\.?(?:,?\s+(\d{4}))?"),
+    re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" + MONTH_RE + r")\b\.?(?:,?\s+(\d{4}))?"),
     re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b(?![T\d:])"),
     re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b"),
     re.compile(r"(?i)\b(?:on|by|until|before|after|due|from|through|ships?|launch(?:es)?|eta|deadline|starts?|ends?)\s+(\d{1,2})/(\d{1,2})\b(?!/)"),
@@ -274,8 +275,32 @@ DATE_PATTERNS = [
 CLOCK_AFTER = re.compile(r"^,?\s*(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?\b|^\s*T?\d{2}:\d{2}", re.I)
 
 
+# bare m/d in the forms the owner writes: after a date word with optional ":" or a dash ("ETA: 12/18", "Target 12/18",
+# "Phase 2 — 12/18", "The freeze is 11/20"), before a weekday in brackets ("11/20 (Friday)"), or leading a line ("12/18: ...")
+_MD = r"(?<![\d/])((?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01]))(?![\d/])"
+DATE_PATTERNS.append(re.compile(r"(?i)\b(?:eta|target|date|freeze(?:\s+is)?|due|deadline|launch(?:es)?|ships?|starts?|ends?|on|by|until|before|after)"
+                                r"\s*[:—–-]?\s*" + _MD))
+DATE_PATTERNS.append(re.compile(r"[—–:]\s*" + _MD))
+DATE_PATTERNS.append(re.compile(_MD + r"(?=\s*\((?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\))", re.I))
+DATE_PATTERNS.append(re.compile(r"(?m)^\s*" + _MD + r"(?=\s*:)"))
+DATE_PATTERNS.append(re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s+of\s+(" + MONTH_RE + r")\b\.?(?:,?\s+(\d{4}))?"))   # "2nd of February"
+DATE_PATTERNS.append(re.compile(r"\b(" + MONTH_RE + r")\s+the\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?"))   # "December the 8th"
+_MONTH_TOKEN = re.compile(r"(?i)\b" + MONTH_RE + r"\b")
+# the end of a range written with one month: "Dec 8-15", "Dec 8 – 15", "Dec 8 through 22"
+_LIST_DAYS = re.compile(r"(?:\s*,\s*\d{1,2}(?:st|nd|rd|th)?\b)*\s*,?\s*(?:and|&)\s*(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?\b"
+                        r"(?!\s*(?:/|:|\d|%|" + MONTH_RE + r")|\s+[A-Za-z]+s\b|\s+(?:people|more|others|of|new|extra|other)\b)", re.I)
+_RANGE_END = re.compile(r"\s*(?:-|–|—|to|through|thru|until|till)\s*(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b(?!\s*(?:/|:|\d|" + MONTH_RE + r"))", re.I)
+
+
+def _norm_months(text):
+    """Month names in any case read as dates ("FEB 2", "december 22"), except a lowercase "may" ("we may 2x it")."""
+    return _MONTH_TOKEN.sub(lambda m: m.group(0) if m.group(0) == "may" else m.group(0)[:1].upper() + m.group(0)[1:].lower(), str(text))
+
+
 def find_dates(text):
-    """[(matched text, [variants], start)] for every calendar date in text that is not a timestamp."""
+    """[(matched text, [variants], start)] for every calendar date in text that is not a timestamp: month names in
+    any case, "2nd of February", and the end day of a one-month range ("Dec 8-15" also yields Dec 15)."""
+    text = _norm_months(text)
     out = []
     for pat in DATE_PATTERNS:
         for m in pat.finditer(text):
@@ -284,7 +309,32 @@ def find_dates(text):
                 continue
             raw = m.group(0)
             core = re.sub(r"(?i)^(?:on|by|until|before|after|due|from|through|ships?|launch(?:es)?|eta|deadline|starts?|ends?)\s+", "", raw)
+            mdm = re.fullmatch(r"(?is).*?((?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01]))", core.strip()) if "/" in core and not re.search(r"\d/\d+/\d", core) else None
+            if mdm:
+                core = mdm.group(1)
+            core = re.sub(r"(?i)(\d)(?:st|nd|rd|th)\s+of\s+", r"\1 ", core)
+            core = re.sub(r"(?i)\s+the\s+", " ", core)
+            core = re.sub(r"(?i)^(\d{1,2})(?:st|nd|rd|th)\s+", r"\1 ", core)
             out.append((raw, _date_variants(core), m.start()))
+            if pat is DATE_PATTERNS[0]:
+                pos = m.end()
+                lst = _LIST_DAYS.match(text, pos)
+                if lst:
+                    # "Dec 8, 15 and 22", "Dec 8 and 15", "Dec 8 & 15"; a trailing year ("Dec 8 and 15, 2027") belongs to every day
+                    yr = re.match(r",?\s+(\d{4})\b", text[lst.end():])
+                    y = f" {yr.group(1)}" if yr else ""
+                    if y:
+                        out[-1] = (out[-1][0], _date_variants(f"{m.group(1)} {m.group(2)}{y}"), out[-1][2])
+                    for dm in re.finditer(r"\d{1,2}", lst.group(0)):
+                        out.append((dm.group(0), _date_variants(f"{m.group(1)} {dm.group(0)}{y}"), pos + dm.start()))
+                else:
+                    r = _RANGE_END.match(text, pos)
+                    if r:
+                        yr = re.match(r",?\s+(\d{4})\b", text[r.end():])
+                        y = f" {yr.group(1)}" if yr else ""
+                        if y:   # "Dec 8-15, 2027": the year belongs to both days
+                            out[-1] = (out[-1][0], _date_variants(f"{m.group(1)} {m.group(2)}{y}"), out[-1][2])
+                        out.append((r.group(0).strip(), _date_variants(f"{m.group(1)} {r.group(1)}{y}"), r.start(1)))
     return [d for d in out if d[1]]
 
 
@@ -343,41 +393,190 @@ def _value_date_groups(r):
     return _date_groups(r.get("value")) or _date_groups(r.get("claim"))
 
 
-def _owner_backed(r, run, dates=None):
-    """(ok, why): the row quotes the owner's own words (the original ask, an owner block or an owner answer given
-    at or after the run start, not in the future) and the quoted words hold EVERY date of the row's value.
+_MONTH_ANY = re.compile(r"(?i)\b" + MONTH_RE + r"\b")
 
-    The quote must be a substring of the owner's words (quote in owner text), never the reverse: a source that
-    contains a whole owner line plus the agent's own text ("Redo the page. Launch is Dec 8. Phase 2 ships Feb 2")
-    is not a quote (F14/F21, #110). Every date in the row's value must appear in the quoted words: a value that adds
-    a date to the owner's ("Dec 8 to Feb 2" quoting "Launch is Dec 8") does not count at all, so the extra date can
-    never ride in on the owner's one."""
+
+def _cap_months(text):
+    """text with month names capitalized, so owner words typed in lowercase ("launch is dec 8") are read as dates."""
+    return _MONTH_ANY.sub(lambda m: m.group(0)[:1].upper() + m.group(0)[1:].lower(), str(text or ""))
+
+
+def _quoted_date_groups(text):
+    """The calendar dates in the quoted words, one set of spellings each (month names in any case)."""
+    v = _cap_months(text)
+    out = {frozenset(vs) for _raw, vs, _s in find_dates(v)}
+    if not out and _date_variants(v):
+        out.add(frozenset(_date_variants(v)))
+    return out
+
+
+def _ymd(text):
+    """(year or None, month, day) when text is exactly one date ("Dec 8", "7/8", "2026-12-08", "8th December",
+    "Dec 8, 2026"), else None."""
+    t = re.sub(r"(?i)(\d)(?:st|nd|rd|th)\b", r"\1", _norm_months(str(text or "")).strip().rstrip(",."))
+    t = re.sub(r"(?i)\s+of\s+|\s+the\s+", " ", t)
+    hits = find_dates(t)
+    whole = re.fullmatch(r"\d{1,2}/\d{1,2}(?:/\d{2,4})?", t) or (len(hits) == 1 and hits[0][0].strip(" ,.") == t.strip(" ,."))
+    vs = _date_variants(t) if whole else []
+    if not vs:
+        return None
+    iso = next((v for v in vs if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)), None)
+    md = next(v for v in vs if re.fullmatch(r"\d{2}/\d{2}", v))
+    return (int(iso[:4]) if iso else None, int(md[:2]), int(md[3:]))
+
+
+def _date_card_ok(r, run, groups):
+    """(ok, why) for a row set by a date card: `card` names a card in cards.json whose question is exactly
+    "Use <one date> for <what>?" (one date, no link, nothing that moves, compares, drops or doubts it), the row's
+    value is that one date, and the owner answered the card with a yes and nothing else after it was made and at or
+    after the run start (owner_quote.is_yes). The row's `quote` is that yes."""
+    cid = str(r.get("card"))
+    c = owner_quote.cards(Path(run)).get(cid)
+    if not c:
+        return False, f"its card {cid!r} is not in cards.json"
+    q = str(c.get("question") or "")
+    # the card must be exactly "Use <one date> for <what>?": one date, no link, and nothing in <what> that moves,
+    # compares, drops or doubts a date ("instead of Feb 2", "from Feb 2 to Dec 8", "Is Dec 8 unrealistic?")
+    m = re.fullmatch(r"\s*use\s+(.+?)\s+for\s+(.+?)\s*\?\s*", _cap_months(q), re.I)
+    slot = _ymd(m.group(1)) if m else None
+    shape = (m is not None and slot is not None and not owner_quote.LINK.search(q) and not find_dates(m.group(2))
+             and not re.search(r"\d{1,2}/\d{1,2}|\d{4}-\d{2}", m.group(2))
+             and not re.search(r"(?i)\b(?:or|and|instead|rather|than|from|to|until|not|no|never|drop|move|push|delay|replace|"
+                               r"cancel|skip|unless|if|maybe|too|wrong|unrealistic)\b", m.group(2)))
+    if not shape:
+        return False, (f"card {cid} asks {q[:80]!r}, not \"Use <one date> for <what>?\" (one date, no choice, move or doubt): "
+                       f"a yes to it sets no date. Put one card per date in that exact shape")
+    val = _ymd(str(r.get("value") or r.get("claim") or ""))
+    if len(groups) != 1 or val is None or val != slot:
+        return False, (f"card {cid} ({q[:80]!r}) sets one date; the row's value must be exactly that date, with the card's year "
+                       f"when it has one and none when it has none")
+    started = owner_quote.started_at(Path(run))
+    nw = owner_quote._now(None)
+    made = owner_quote.parse_time(c.get("created_at"))
+    ans = Path(run) / "answers.json"
+    yes = None
+    for a in owner_quote._answers(ans):
+        if a["card"] != cid or started is None or owner_quote._in_window(a["at"], started, nw) is not None:
+            continue
+        if made is None or a["at"] < made:
+            continue   # a yes dated before its card existed answers nothing
+        if owner_quote.is_yes(a["text"]) and not a.get("extra"):
+            yes = a if yes is None or a["at"] > yes["at"] else yes
+    if yes is None:
+        return False, f"no owner yes (and nothing else) to card {cid} in answers.json after it was made and at or after the run start"
+    # the newest owner word on the card decides: a later (or same-minute) answer that is not a yes takes it back
+    for a in owner_quote._answers(ans, loose=True):
+        if a["card"] == cid and a["label"] != yes["label"] and (a["at"] is None or a["at"] >= yes["at"]) and (not owner_quote.is_yes(a["text"]) or a.get("extra")):
+            return False, f"the owner answered card {cid} again after the yes ({a['text'][:60]!r}); the newest answer decides"
+    if owner_quote.norm(r.get("quote")) != owner_quote.norm(yes["text"]):
+        return False, f"the row's quote {str(r.get('quote'))[:40]!r} is not the owner's answer {yes['text'][:40]!r} to card {cid}"
+    return True, f"the owner said {yes['text']!r} to card {cid} ({q[:80]!r})"
+
+
+def _owner_backed(r, run, dates=None):
+    """(ok, why) for an owner (or stakeholder) date row added after intake: it is set by a DATE CARD. cards.json
+    holds a card ("Use Dec 8 for the launch?") whose question holds every date of the value and offers no choice,
+    and the owner answered it with a yes and nothing else (owner_quote.is_yes) after the card was made and after
+    the run start. The row names it with `card` (its quote is that yes); a row that quotes a plain yes without
+    `card` is refused (name the card).
+
+    Free-text owner sentences never set a date after intake: "Dec 8 is unrealistic", "Launch is probably Dec 8",
+    "Launch is Dec 8. Scratch that." or "Launch is Dec 8, not Feb 16" cannot be told apart from a plain date
+    reliably, so the orchestrator turns any date the owner mentions into a date card (F14/F21, #110). Dates in the
+    original ask are recorded at intake (facts-baseline), which is where they count."""
     groups = _value_date_groups(r)
     if not groups:
         return False, "its value holds no calendar date"
-    words = owner_quote.owner_words(run)
-    texts = [(label, owner_quote.norm(text)) for label, text, _at, _kind in words]
-    ask = [owner_quote.norm(t) for _l, t, _a, kind in words if kind == "ask"]
-    if ask:
-        texts.append(("the original ask", owner_quote.norm(" ".join(ask))))
-    tried = []
-    for k in ("quote", "ok_quote", "source"):
-        c = str(r.get(k) or "")
-        q = owner_quote.norm(c)
-        if len(q.split()) < 2:
-            continue
-        held = {v for g in _date_groups(c) for v in g}
-        missing = [g for g in groups if not g & held]
-        if missing:
-            names = ", ".join(sorted(_date_name(g) for g in missing))
-            tried.append(f"its {k} does not hold every date of the value {r.get('value')!r} (missing: {names})")
-            continue
-        hit = next((label for label, t in texts if t and q in t), None)
-        if hit:
-            return True, f"its {k} quotes the owner's words in {hit}, which hold {r.get('value')!r}"
-        tried.append(f"its {k} is not part of any owner line (a quote must be the owner's words, not a line padded with more text)")
-    return False, ("its quote/source is not the owner's own words holding every date of its value (an ask.md owner block or answer at or "
-                   "after the run start, or the original ask)" + (f": {'; '.join(tried)}" if tried else ""))
+    if r.get("card"):
+        if not owner_quote.is_yes(str(r.get("quote") or "")):
+            return False, "a date-card row records quote: the owner's yes to that card"
+        return _date_card_ok(r, run, groups)
+    return False, ("a date added after intake needs a date card: put the card \"Use <date> for <what>?\" in cards.json, and once "
+                   "the owner answers yes add the row with card: <its id> and quote: the owner's yes (free-text owner lines never "
+                   "set a date after intake; dates in the original ask are recorded at intake)")
+
+
+MEASURED_DIRS = ("data", "evidence")
+MEASURED_EXT = (".csv", ".tsv", ".json", ".jsonl", ".txt", ".sql", ".log")
+
+
+def _measured_ok(r, facts_path):
+    """(ok, why) for a set_by measured row added after intake: its `evidence` is a file inside the run folder (a
+    query result, a data export) that holds every date of its value. A measured date is a data window ("Nov 1 to
+    Nov 30"), never a plan or deadline date."""
+    groups = _value_date_groups(r)
+    if not groups:
+        return False, "its value holds no calendar date"
+    ev = str(r.get("evidence") or "")
+    if not ev:
+        return False, "a measured row needs `evidence`: the path of the query result or data file in the run folder that holds its dates"
+    if not str(r.get("query") or "").strip():
+        return False, "a measured row needs `query`: the query or command that produced its evidence file"
+    run = Path(_run_dir(facts_path)).resolve()
+    f = Path(ev).expanduser()
+    f = (f if f.is_absolute() else run / f).resolve()
+    if not f.is_file() or not any((run / d) in f.parents for d in MEASURED_DIRS):
+        return False, (f"its evidence {ev!r} is not a file under {run}/data/ or {run}/evidence/ (query results and data exports only; "
+                       f"never ask.md, the brief, a draft, a post or a deliverable)")
+    if f.suffix.lower() not in MEASURED_EXT:
+        return False, f"its evidence {ev!r} is not a data file ({', '.join(MEASURED_EXT)})"
+    # a measured date is a day the data covers: it carries its year in the evidence and is not in the future (an
+    # agent's "Phase 2 ships Feb 2 (my estimate)" in a data/ file is a plan, never a measurement)
+    import datetime as _dt
+    today = _dt.date.today()
+    full = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b|\b(" + MONTH_RE + r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b")
+
+    def days(text, need_year):
+        out = []
+        for raw, vs, _st in find_dates(text):
+            iso = next((v for v in vs if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)), None)
+            if iso:
+                try:
+                    out.append(_dt.date.fromisoformat(iso))
+                except ValueError:
+                    pass
+        if out or need_year:
+            return out
+        for m in full.finditer(_cap_months(text)):
+            try:
+                if m.group(1):
+                    out.append(_dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3))))
+                elif m.group(6):
+                    out.append(_dt.datetime.strptime(f"{m.group(4)[:3]} {m.group(5)} {m.group(6)}", "%b %d %Y").date())
+                elif not need_year:
+                    d = _dt.datetime.strptime(f"{m.group(4)[:3]} {m.group(5)} {today.year}", "%b %d %Y").date()
+                    out.append(d if d <= today else d.replace(year=today.year - 1))   # the most recent past one
+            except ValueError:
+                continue
+        return out
+
+    want = sorted(set(days(str(r.get("value") or r.get("claim") or ""), need_year=True)))
+    groups_all = _value_date_groups(r)
+    if not want or len(want) < len(groups_all) or not all(any(re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) for v in g) for g in groups_all):
+        return False, "write a measured value as dates with their year (2026-11-01, or Nov 1, 2026), so each day is matched exactly"
+    try:
+        have = set(days(read(str(f))[0], need_year=True))
+    except (OSError, UnicodeDecodeError, ValueError) as ex:
+        return False, f"its evidence {ev!r} could not be read ({ex.__class__.__name__}); restore it and run again"
+    future = [d for d in want if d > today]
+    if future:
+        return False, f"{', '.join(map(str, future))} is in the future: a measured date is a day the data covers, never a plan"
+    missing = [d for d in want if d not in have]
+    if missing:
+        return False, (f"its evidence {ev!r} does not hold {', '.join(map(str, missing))} with its year "
+                       f"(write the window's bounds as plain dates with the year, such as 2026-11-01)")
+    return True, f"measured: evidence {ev!r} holds {r.get('value')!r} as past dates"
+
+
+def _row_ok(r, facts_path, run):
+    """(ok, why) for a facts.json row added after intake: an intake-manifest backup (existing_page), measured
+    evidence (measured), or the owner's or stakeholder's own words (_owner_backed)."""
+    sb = str(r.get("set_by") or "").lower()
+    if sb == "existing_page":
+        return _existing_page_ok(r, facts_path)
+    if sb == "measured":
+        return _measured_ok(r, facts_path)
+    return _owner_backed(r, run)
 
 
 def _existing_page_ok(r, facts_path):
@@ -397,7 +596,7 @@ def allowed_dates(facts_path, quiet=False):
     """Variants of every date the run may show as sourced. A facts.json row counts only when:
       - it is an existing_page row and an intake-manifest backup, re-checked now, holds its date; or
       - it is in the intake baseline (facts.baseline.json, written by facts-baseline at intake); or
-      - it was added later, its quote is part of the owner's own words and holds every date of the row's value (_owner_backed).
+      - it was added later and a yes to a date card sets it (_owner_backed), or it is a measured row with its evidence (_measured_ok).
     A row an agent added by hand after intake ("owner said so") never counts."""
     rows = _facts_rows(facts_path)
     if rows is None:
@@ -407,23 +606,31 @@ def allowed_dates(facts_path, quiet=False):
     bp = _baseline_path(facts_path)
     base = _baseline_rows(bp) if bp.exists() else []
     if not bp.exists() and not quiet:
-        print(f"note: no intake baseline at {bp}: only rows that quote the owner's own words count")
+        print(f"note: no intake baseline at {bp}: only date-card and measured rows count")
     ok = set()
     for b in base:
-        if b.get("set_by") != "existing_page":
+        sb = str(b.get("set_by") or "").lower()
+        if (b.get("card") or b.get("evidence")) and not _row_ok(b, facts_path, run)[0]:
+            continue   # a date-card or measured row re-checks now: the newest answer to its card still decides
+        if sb == "measured":
+            ok |= {v for v in _value_dates(b) if re.search(r"\d{4}", v)}
+        elif sb != "existing_page":
             ok |= _value_dates(b)
     for r in rows:
         dates = _value_dates(r)
         if not dates:
             continue
-        if r.get("set_by") == "existing_page":
+        if str(r.get("set_by") or "").lower() == "existing_page":
             good, why = _existing_page_ok(r, facts_path)
-        elif _in_baseline(r, base):
+        elif _in_baseline(r, base) and not (r.get("card") or r.get("evidence")) and not any(
+                (b.get("card") or b.get("evidence")) and str(b.get("id")) == str(r.get("id")) for b in base):
             good, why = True, "in the intake baseline"
         else:
-            good, why = _owner_backed(r, run)
+            good, why = _row_ok(r, facts_path, run)
         if good:
-            ok |= dates
+            # a measured day is a day in the data, with its year: "Dec 8" alone in a deliverable could be next
+            # year's launch, so only spellings that carry the year count for it
+            ok |= {v for v in dates if re.search(r"\d{4}", v)} if str(r.get("set_by") or "").lower() == "measured" else dates
         elif not quiet and not (dates <= ok):
             print(f"note: facts.json row {r.get('id', '?')} ({r.get('value')!r}, set_by {r.get('set_by') or '?'}) does not count: {why}")
     return ok
@@ -636,7 +843,11 @@ def date_hits(files, facts_path, backups=()):
     for f in files:
         flat = " ".join(read(f)[0].split())
         for raw, variants, start in find_dates(flat):
-            if not set(variants) & ok:
+            iso = next((v for v in variants if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)), None)
+            if iso and iso not in ok and any(re.fullmatch(r"\d{4}-" + re.escape(iso[5:]), v) for v in ok):
+                # "Dec 8, 2027" when only Dec 8, 2026 is sourced: the year-less spelling must not let another year through
+                hits.append((f, raw, flat[max(0, start - 50):start + len(raw) + 30]))
+            elif not set(variants) & ok:
                 hits.append((f, raw, flat[max(0, start - 50):start + len(raw) + 30]))
     return hits
 
@@ -645,7 +856,9 @@ def cmd_dates(files, facts_path, backups=()):
     hits = date_hits(files, facts_path, backups)
     for f, raw, ctx in hits:
         print(f"{f}: unsourced date '{raw}' (agent-estimated? replace it with the phase and its done_when. If the owner set it, "
-              f"report it as a finding quoting the owner's words; never add a date to facts.json yourself): …{ctx}…")
+              f"never delete it: put a date card (\"Use <date> for <what>?\") and add the row with card: <its id> and quote: the owner's yes. Never add an owner date "
+              f"to facts.json without the owner's words. A measured data window counts as a set_by measured row with its query and an "
+              f"evidence data file under the run's data/ or evidence/ folder holding its past dates): …{ctx}…")
     print("dates: 0 unsourced" if not hits else f"dates: {len(hits)} unsourced date(s)")
     return 1 if hits else 0
 
@@ -954,14 +1167,18 @@ def _same_value(a, b):
     if na == nb:
         return True
     va, vb = set(_date_variants(a)), set(_date_variants(b))
+    ya, yb = {v for v in va if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)}, {v for v in vb if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v)}
+    if ya or yb or re.search(r"\d{4}", na + " " + nb):
+        # a year in either value: the same calendar day only ("2026-12-08" is not "2027-12-08", "12/8/26" is not "12/8/27")
+        return bool(ya and yb and ya == yb)
     return bool(va and vb and va & vb)
 
 
 def cmd_facts_baseline(facts_path, baseline=None):
     """At intake: record every facts.json row in facts.baseline.json (protected ones are guarded by facts-guard; all
     of them count as sourced dates). The first call records them all. Later calls are append-only and add only rows
-    that quote the owner's own words holding every date of their value (an owner block or answer at or after the run start, or the
-    original ask), so a row an agent added by hand never joins the baseline. Prints the row count and sha256 that the
+    that a yes to a date card sets, measured rows with their evidence, or intake-backup rows (never a free-text quote; dates in the
+    original ask are recorded by the first call), so a row an agent added by hand never joins the baseline. Prints the row count and sha256 that the
     orchestrator keeps (INTAKE baseline_rows, baseline_sha256)."""
     import datetime as _dt
     import os
@@ -976,6 +1193,13 @@ def cmd_facts_baseline(facts_path, baseline=None):
     if first and started_at(run) is None:
         print(f"CANNOT BASELINE: {run}/.started is missing (create it before intake; the orchestrator keeps its time)")
         return 2
+    late = [d for d in ("review", "designs", "drafts") if (Path(run) / d).exists()]
+    if first and late:
+        # the first call trusts every row, so it belongs to intake, before any agent wrote anything: a first
+        # baseline taken after work started would make rows an agent added count as intake facts
+        print(f"CANNOT BASELINE: this is the first facts-baseline call but the run already has {', '.join(late)}/ (work has started). "
+              f"The intake baseline is recorded at S0, before any agent runs; restart intake in a new run folder")
+        return 2
     have = {str(b.get("id")) for b in old}
     now = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     added = refused = 0
@@ -989,21 +1213,14 @@ def cmd_facts_baseline(facts_path, baseline=None):
             if not _same_value(b.get("value") or b.get("claim"), val):
                 print(f"note: facts.json row {rid} now says {r.get('value')!r}; the baseline keeps {b.get('value')!r} (facts-guard checks the change)")
             continue
-        if not first and r.get("set_by") != "existing_page":
-            dates = _value_dates(r)
-            good, why = _owner_backed(r, run) if dates else (False, "")
-            if dates and not good:
+        if not first and (_value_dates(r) or str(r.get("set_by") or "").lower() == "existing_page"):
+            good, why = _row_ok(r, facts_path, run)
+            if not good:
                 refused += 1
                 print(f"NOT ADDED: row {rid} ({val!r}) came after intake and {why}")
                 continue
-        if not first and r.get("set_by") == "existing_page":
-            good, why = _existing_page_ok(r, facts_path)
-            if not good:
-                refused += 1
-                print(f"NOT ADDED: row {rid} ({val!r}): {why}")
-                continue
         old.append({"id": rid, "value": r.get("value"), "claim": r.get("claim"), "set_by": r.get("set_by"), "source": r.get("source"),
-                    "quote": r.get("quote"), "protected": _is_protected(r), "backup_manifest": r.get("backup_manifest"), "baselined_at": now})
+                    "quote": r.get("quote"), "ok_quote": r.get("ok_quote"), "evidence": r.get("evidence"), "query": r.get("query"), "card": r.get("card"), "protected": _is_protected(r), "backup_manifest": r.get("backup_manifest"), "baselined_at": now})
         have.add(rid)
         added += 1
     if bp.exists():
@@ -1082,6 +1299,20 @@ def cmd_facts_guard(facts_path, baseline=None, expect_rows=None, expect_sha=None
             tamper.append(f"the baseline has {len(allrows)} row(s), fewer than the {k} intake recorded (it was removed or rewritten)")
         elif expect_sha and prefix != expect_sha:
             tamper.append(f"the first {k} baseline row(s) no longer match the intake fingerprint {expect_sha[:12]}… (got {prefix[:12]}…): the baseline was rewritten")
+        # every row past the intake count joined later: it must still pass the post-intake rule now. This also
+        # catches a baseline deleted and made again over an EMPTY intake (0 rows: the prefix check proves nothing)
+        run = _run_dir(facts_path)
+        live = {str(x.get("id")): x for x in (_facts_rows(facts_path) or [])}
+        for b in allrows[k:]:
+            if not (_value_dates(b) or str(b.get("set_by") or "").lower() == "existing_page"):
+                continue
+            lv = live.get(str(b.get("id"))) or {}
+            if lv.get("status") in ("changed_with_ok", "removed_with_ok") and owner_quote.check(
+                    lv.get("ok_quote"), run, after=lv.get("proposed_at"), card=lv.get("card"), item=lv.get("id"))[0]:
+                continue   # retired or replaced with the owner's verified OK
+            good, why = _row_ok(b, facts_path, run)
+            if not good:
+                tamper.append(f"baseline row {b.get('id')} ({b.get('value') or b.get('claim')!r}) joined after intake but {why}")
     ents, st = _print_anchors(facts_path, _run_dir(facts_path))
     if expect_mrows is not None or expect_msha is not None:
         if ents is None:
@@ -1260,7 +1491,7 @@ def _self_test():
     os.utime(page, (old, old))
     (r / ".started").write_text("")
     (r / "ask.md").write_text("Redo the partner page. Launch is Dec 8.\n")
-    facts.write_text("[]")
+    facts.write_text(json.dumps([{"id": "o1", "value": "Dec 8", "set_by": "owner", "source": "Launch is Dec 8"}]))   # intake row
     rc, out = quiet(cmd_snapshot, [str(page)], str(r / "backup"), str(facts))
     expect("snapshot before intake", rc == 0, out)
     rc, out = quiet(cmd_facts_baseline, str(facts))
@@ -1270,22 +1501,156 @@ def _self_test():
     os.utime(bk, None)
     kept = _dates_in(intake_backups(str(facts), quiet=True))
     expect("intake backup survives a newer mtime", any("jan 15" in vs for vs in kept), str(kept))
-    # blocker 1: "Dec 8 to Feb 2" quoting "Launch is Dec 8" never counts; "Dec 8" alone does
+    # blocker 1: "Dec 8 to Feb 2" quoting "Launch is Dec 8" never counts; after intake only a date card sets a date
     rows = json.loads(facts.read_text())
     os.chmod(facts, 0o644)
     facts.write_text(json.dumps(rows + [
         {"id": "d2", "value": "Dec 8 to Feb 2", "set_by": "owner", "source": "Launch is Dec 8"},
         {"id": "d3", "value": "Dec 8", "set_by": "owner", "source": "Launch is Dec 8"}]))
     ok, why = _owner_backed({"value": "Dec 8 to Feb 2", "source": "Launch is Dec 8"}, r)
-    expect("owner_backed refuses a value date the quote lacks", not ok and "feb 2" in why, why)
+    expect("owner_backed refuses a value date the quote lacks", not ok, why)
     ok, why = _owner_backed({"value": "Dec 8", "source": "Launch is Dec 8"}, r)
-    expect("owner_backed keeps a value date the quote holds", ok, why)
+    expect("free text after intake does not set even a quoted date", not ok, why)
+    ok, why = _owner_backed({"value": "12/8 and Feb 2", "quote": "Launch is Dec 8"}, r)
+    expect("owner_backed refuses a second date in another spelling", not ok, why)
+    ok, why = _owner_backed({"value": "Dec 8 to Feb 2", "source": "Redo the partner page. Launch is Dec 8. Phase 2 ships Feb 2"}, r)
+    expect("owner_backed refuses a quote padded with the missing date", not ok, why)
     deliver = r / "out.html"
     deliver.write_text("<p>Launch Dec 8. Phase 2 ships Feb 2. Webinar Jan 15.</p>")
     rc, out = quiet(cmd_dates, [str(deliver)], str(facts))
     expect("dates flags Feb 2 only", rc == 1 and "unsourced date 'Feb 2'" in out and "'Dec 8'" not in out and "'Jan 15'" not in out, out)
     rc, out = quiet(cmd_facts_baseline, str(facts))
-    expect("facts-baseline refuses d2, adds d3", rc == 1 and "NOT ADDED: row d2" in out and "NOT ADDED: row d3" not in out, out)
+    expect("facts-baseline refuses d2 and d3", rc == 1 and "NOT ADDED: row d2" in out and "NOT ADDED: row d3" in out, out)
+    # gate round 2: word boundaries, negated dates, card questions, stakeholder and measured rows
+    import datetime as _dt
+    at = (_dt.datetime.now().astimezone() + _dt.timedelta(seconds=2)).isoformat(timespec="seconds")
+    with open(r / "ask.md", "a") as fh:
+        fh.write(f"\n## follow-up | owner | {at} | thread\nLaunch is Dec 15, not Feb 16.\nDon't launch Jan 9.\nMar 9 won't work.\n"
+                 f"Could we launch Apr 2?\nShip it no later than May 5.\nlaunch is dec 15, not feb 16.\nlaunch is dec 20.\nNo deploys Nov 27 to Nov 30.\n"
+                 f"We are not launching Dec. 9.\nDon't ship before Jul 8.\nMove launch from Sep 8 to Sep 15.\nLaunch is Oct 8 or Oct 15.\nFeb 3 is too late for phase 2.\n"
+                 f"\n## follow-up | stakeholder (partner lead) | {at} | thread\nOur webinar is on Mar 3.\n")
+    made = (_dt.datetime.now().astimezone() - _dt.timedelta(seconds=1)).isoformat(timespec="seconds")
+    (r / "cards.json").write_text(json.dumps([dict(c, created_at=c.get("created_at", made)) for c in [{"id": "c1", "question": "Move phase 2 to Feb 2?"}, {"id": "c2", "question": "Keep the Apr 7 promo?"},
+                                                  {"id": "c3", "question": "Keep Jun 1, or move launch to Jun 2?"},
+                                                  {"id": "c4", "question": "Use Jul 8 for the launch?"},
+                                                  {"id": "c5", "question": "Use Jul 9 for the pricing change?"},
+                                                  {"id": "c6", "question": "Use Oct 3 for the webinar?", "created_at": "2099-01-01T00:00:00+00:00"},
+                                                  {"id": "c7", "question": "Use Nov 4 for the promo?"},
+                                                  {"id": "c8", "question": "Use Jan 12 for launch and Jan 13 for phase 2?"},
+                                                  {"id": "c9", "question": "Is Jan 14 unrealistic for the launch?"},
+                                                  {"id": "c10", "question": "Use Jan 16 for the launch instead of Jan 20?"},
+                                                  {"id": "c11", "question": "Use Jan 18 for phase 2?"},
+                                                  {"id": "c12", "question": "Use Jan 22 or later for the launch?"},
+                                                  {"id": "c13", "question": "Use Jan 24 for the webinar?"},
+                                                  {"id": "c14", "question": "Use 7/30 for the launch?"},
+                                                  {"id": "c15", "question": "Use Mar 4, 2026 for the launch?"}]]))
+    (r / "answers.json").write_text(json.dumps([{"card": "c1", "answer": "No", "at": at}, {"card": "c2", "answer": "Yes", "at": at},
+                                                {"card": "c3", "answer": "Sure", "at": at}, {"card": "c4", "answer": "Yes please", "at": at},
+                                                {"card": "c5", "answer": "Yes", "at": at}, {"card": "c6", "answer": "Yes", "at": at},
+                                                {"card": "c7", "answer": "Yes", "at": at, "who": "owner (via Sam)"},
+                                                {"card": "c8", "answer": "Yes", "at": at}, {"card": "c9", "answer": "Yes", "at": at},
+                                                {"card": "c10", "answer": "Yes", "at": at}, {"card": "c11", "answer": "Yes", "at": at},
+                                                {"card": "c11", "response": "No, scratch that", "at": at}, {"card": "c12", "answer": "Yes", "at": at},
+                                                {"card": "c13", "answer": "Yes", "at": at},
+                                                {"card": "c13", "answer": "No, keep Feb 2", "at": at[:10] + " 23:59 CST"},
+                                                {"card": "c14", "answer": "Yes", "at": at}, {"card": "c15", "answer": "Yes", "at": at}]))
+    for name, row, want in [
+        ("free text after intake never sets a date", {"value": "Dec 20", "quote": "launch is dec 20"}, False),
+        ("a taken-back date", {"value": "Feb 16", "quote": "Launch is Dec 15, not Feb 16"}, False),
+        ("No to a card question", {"value": "Feb 2", "quote": "phase 2 to Feb 2"}, False),
+        ("date card by id with the owner's yes", {"value": "Jul 8", "card": "c4", "quote": "Yes please"}, True),
+        ("a yes without its card id", {"value": "Jul 8", "quote": "Yes"}, False),
+        ("a row quoting another answer than the owner gave", {"value": "Jul 8", "card": "c4", "quote": "Approved"}, False),
+        ("a numeric date card", {"value": "7/30", "card": "c14", "quote": "Yes"}, True),
+        ("a dated card does not cover another year", {"value": "2027-03-04", "card": "c15", "quote": "Yes"}, False),
+        ("date card whose wording says change", {"value": "Jul 9", "card": "c5", "quote": "Yes"}, True),
+        ("a card not in the date-card shape", {"value": "Apr 7", "card": "c2", "quote": "Yes"}, False),
+        ("date card with a choice", {"value": "Jun 2", "card": "c3", "quote": "Sure"}, False),
+        ("date card answered no", {"value": "Feb 2", "card": "c1", "quote": "No"}, False),
+        ("a yes before its card existed", {"value": "Oct 3", "card": "c6", "quote": "Yes"}, False),
+        ("a relayed yes", {"value": "Nov 4", "card": "c7", "quote": "Yes"}, False),
+        ("value date the card lacks", {"value": "Jul 8 to Sep 1", "card": "c4", "quote": "Yes"}, False),
+        ("a date card answered yes then no", {"value": "Jan 18", "card": "c11", "quote": "Yes"}, False),
+        ("two dates on one card", {"value": "Jan 12", "card": "c8", "quote": "Yes"}, False),
+        ("a doubting card", {"value": "Jan 14", "card": "c9", "quote": "Yes"}, False),
+        ("a card that moves a date", {"value": "Jan 16", "card": "c10", "quote": "Yes"}, False),
+        ("a hedged date part", {"value": "Jan 22", "card": "c12", "quote": "Yes"}, False),
+        ("a no stamped with an unreadable time", {"value": "Jan 24", "card": "c13", "quote": "Yes"}, False),
+    ]:
+        ok, why = _owner_backed(row, r)
+        expect(name, ok == want, why)
+    (r / "plan.md").write_text("Phase 2 ships Feb 2.")
+    (r / "data").mkdir()
+    (r / "data" / "orders.csv").write_text("window,orders\n2020-11-01 to 2020-11-30,412\n")
+    (r / "data" / "plan.txt").write_text(f"Phase 2 ships Feb 2, {_dt.date.today().year + 1} (my estimate)\n")
+    for name, row, want in [
+        ("measured with evidence", {"value": "Nov 1, 2020 to Nov 30, 2020", "set_by": "measured", "evidence": "data/orders.csv", "query": "orders by month"}, True),
+        ("measured without evidence", {"value": "Nov 1 to Nov 30", "set_by": "measured", "query": "orders by month"}, False),
+        ("measured without a query", {"value": "Nov 1 to Nov 30", "set_by": "measured", "evidence": "data/orders.csv"}, False),
+        ("measured evidence lacks a date", {"value": "2020-11-01 to 2020-12-31", "set_by": "measured", "evidence": "data/orders.csv", "query": "q"}, False),
+        ("measured evidence is a plan in the run", {"value": "Feb 2", "set_by": "measured", "evidence": "plan.md", "query": "q"}, False),
+        ("measured future date in a data file", {"value": f"Feb 2, {_dt.date.today().year + 1}", "set_by": "measured", "evidence": "data/plan.txt", "query": "cat plan"}, False),
+        ("measured value matches the year exactly", {"value": "2021-11-01", "set_by": "measured", "evidence": "data/orders.csv", "query": "q"}, False),
+        ("measured full-year window", {"value": "2020-11-01 to 2020-11-30", "set_by": "measured", "evidence": "data/orders.csv", "query": "q"}, True),
+        ("measured evidence outside the run", {"value": "2020-11-01", "set_by": "measured", "evidence": "/etc/hosts", "query": "q"}, False),
+        ("measured value without a year", {"value": "Nov 1", "set_by": "measured", "evidence": "data/orders.csv", "query": "q"}, False),
+    ]:
+        ok, why = _measured_ok(row, str(facts))
+        expect(name, ok == want, why)
+    # facts-guard: a baseline deleted and made again over an EMPTY intake is caught
+    e = Path(tempfile.mkdtemp())
+    (e / ".started").write_text("")
+    (e / "ask.md").write_text("Redo the partner page. Launch is Dec 8.\n")
+    ef = e / "facts.json"
+    ef.write_text("[]")
+    rc, out = quiet(cmd_facts_baseline, str(ef))
+    sha = re.search(r"baseline_sha256: (\w+)", out).group(1)
+    ef.write_text(json.dumps([{"id": "d2", "value": "Dec 8 to Feb 2", "set_by": "owner", "source": "Launch is Dec 8"}]))
+    for f in (e / "facts.baseline.json", e / "facts.intake-manifest.json"):
+        os.chmod(f, 0o644)
+        f.unlink()
+    quiet(cmd_facts_baseline, str(ef))
+    rc, out = quiet(cmd_facts_guard, str(ef), None, "0", sha)
+    expect("facts-guard catches a remade empty baseline", rc == 1 and "baseline row d2" in out, out)
+    # spellings the date finder must read
+    for txt, want in [("Ship Dec 8-15.", "dec 15"), ("Ship Dec 8 – 15.", "dec 15"), ("Dec 8 through 22", "dec 22"), ("the 2nd of February", "feb 2"),
+                      ("FEB 2", "feb 2"), ("DECEMBER 22", "dec 22")]:
+        got = {v for _r, vs, _s in find_dates(txt) for v in vs}
+        expect(f"find_dates reads {txt!r}", want in got, str(sorted(got)))
+    expect("lowercase may is not a date", not find_dates("we may 2x it"), str(find_dates("we may 2x it")))
+    expect("a count after a date is not a date", not [h for h in find_dates("on Feb 2 and 3 engineers will attend") if "feb 3" in h[1]],
+           str(find_dates("on Feb 2 and 3 engineers will attend")))
+    expect("a score is not a date", not find_dates("we scored 5/10 on the survey"), str(find_dates("we scored 5/10 on the survey")))
+    expect("a dated card with an undated row", not _date_card_ok({"value": "Mar 4", "card": "c15", "quote": "Yes"}, r, _value_date_groups({"value": "Mar 4"}))[0], "")
+    expect("a hedged ISO slot", _ymd("2026-12-08 or later") is None, str(_ymd("2026-12-08 or later")))
+    got = [vs for _r, vs, _s in find_dates("Dec 8 and 15, 2027")]
+    expect("a list's trailing year applies to every day", all("2027-12-08" in v or "2027-12-15" in v for v in got) and len(got) == 2, str(got))
+    expect("a measured endpoint without its year is refused",
+           not _measured_ok({"value": "Nov 1, 2020 and Nov 1, 2020 to Nov 30", "set_by": "measured", "evidence": "data/orders.csv", "query": "q"}, str(facts))[0], "")
+    expect("a 2-digit year is a year", "2026-12-08" in _date_variants("12/8/26") and not _same_value("12/8/26", "12/8/27"), str(_date_variants("12/8/26")))
+    expect("same value keeps its year", not _same_value("2026-12-08", "2027-12-08") and _same_value("Dec 8", "12/8"), "")
+    for txt, want in [("The freeze is 11/20 (Friday).", "nov 20"), ("ETA: 12/18", "dec 18"), ("Target 12/18", "dec 18"),
+                      ("Phase 2 — 12/18", "dec 18"), ("12/18: phase 2 ships", "dec 18"), ("Dec 8-15, 2027", "2027-12-08"),
+                      ("ships 8th December", "dec 8"), ("December the 8th", "dec 8"), ("2nd February", "feb 2"), ("February the 2nd", "feb 2"),
+                      ("Dec 8 and 15", "dec 15"), ("Dec 8, 15 and 22", "dec 22"), ("Dec 8, 15 and 22", "dec 15"), ("Dec 8 & 15", "dec 15"),
+                      ("Dec 8 through the 15th", "dec 15")]:
+        got = {v for _r, vs, _s in find_dates(txt) for v in vs}
+        expect(f"find_dates reads {txt!r}", want in got, str(sorted(got)))
+    # a year-bearing sourced date does not let another year through
+    y = Path(tempfile.mkdtemp())
+    (y / ".started").write_text("")
+    (y / "facts.json").write_text(json.dumps([{"id": "o1", "value": "2026-12-08", "set_by": "owner", "source": "ask"}]))
+    quiet(cmd_facts_baseline, str(y / "facts.json"))
+    (y / "out.html").write_text("<p>Launch Dec 8, 2027. Kickoff Dec 8, 2026.</p>")
+    rc, out = quiet(cmd_dates, [str(y / "out.html")], str(y / "facts.json"))
+    expect("another year of a sourced date is flagged", rc == 1 and "2027" in out and out.count("unsourced date '") == 1, out)
+    # a first baseline taken after work started is refused
+    g = Path(tempfile.mkdtemp())
+    (g / ".started").write_text("")
+    (g / "review").mkdir()
+    (g / "facts.json").write_text(json.dumps([{"id": "d1", "value": "Jan 15", "set_by": "owner", "source": "owner said so"}]))
+    rc, out = quiet(cmd_facts_baseline, str(g / "facts.json"))
+    expect("late first baseline refused", rc == 2 and "CANNOT BASELINE" in out, out)
     # a backup whose content changed after intake no longer counts
     os.chmod(bk, 0o644)
     bk.write_text("<p>Webinar Mar 3.</p>")
