@@ -104,15 +104,30 @@ const DATES = `python3 ${TOOLS}/text-audit.py dates --facts ${RUN}/facts.json`
 // metrics posted to chat go out as a chart through the chart_post role (R6.7); detected from the intake surfaces or args.postMetrics
 const CHAT_SURFACE = /\b(slack|chat|channel|thread|dm|canvas|#[a-z0-9-]+)\b/i
 const postsMetrics = it => A.postMetrics === true || ((it && it.surfaces) || []).some(s => CHAT_SURFACE.test(String(s)))
-const CHART_ROLE = () => (SKILLS.chart_post ? 'chart_post' : 'dataviz')
+const CHART_ROLE = () => (mapped('chart_post') ? 'chart_post' : 'dataviz')
 
-// Skill roles. Optional roles count only when the profile maps them (args.skills); core roles always count.
+// Skill roles. A role the profile maps (args.skills) runs that skill with its full proof check. An unmapped core role
+// falls back to a Claude Code built-in or to this plugin's basic skill (gauntlet:basic-<role>), with the same proof
+// check, so a new user with no profile and no extra skills never blocks on a missing skill. An unmapped optional role is
+// skipped. Every role the run asked for, and where its skill came from, is returned as `roles` for the report.
 const OPTIONAL_ROLES = ['brand_voice', 'design_system', 'chart_post', 'market_research', 'plugin_review']
-const need = (...roles) => roles.filter(r => !OPTIONAL_ROLES.includes(r) || SKILLS[r])
-const sk = role => SKILLS[role]
-  ? `the "${SKILLS[role]}" skill`
-  : (OPTIONAL_ROLES.includes(role) ? `(no skill is mapped to the optional "${role}" role; skip it)`
-    : `the skill ${PROFILE} maps to the "${role}" role (if it maps none, use the closest installed skill and name it)`)
+const BASIC_ROLES = ['intent', 'intent_evaluate', 'inclusion', 'craft', 'polish', 'measure', 'copy', 'cro', 'copy_edit', 'email', 'voice', 'humanize', 'diverge', 'decisions']
+const FALLBACK = {
+  dataviz: 'dataviz', simplify: 'simplify', review: 'code-review', workflow_authoring: 'workflow-authoring',
+  ...Object.fromEntries(BASIC_ROLES.map(r => [r, `gauntlet:basic-${r.replace(/_/g, '-')}`])),
+}
+// a value still holding the example's "<placeholder>" counts as unmapped
+const mapped = role => typeof SKILLS[role] === 'string' && SKILLS[role].trim() !== '' && !SKILLS[role].trim().startsWith('<')
+const skillOf = role => mapped(role) ? SKILLS[role].trim() : (OPTIONAL_ROLES.includes(role) ? '' : (FALLBACK[role] || ''))
+const roleSource = role => mapped(role) ? 'profile'
+  : OPTIONAL_ROLES.includes(role) ? 'skipped' : !FALLBACK[role] ? 'unmapped' : BASIC_ROLES.includes(role) ? 'basic' : 'built-in'
+const ROLES_ASKED = new Set()
+const roleReport = () => [...ROLES_ASKED].sort().map(r => ({ role: r, skill: skillOf(r), source: roleSource(r) }))
+const need = (...roles) => { roles.forEach(r => ROLES_ASKED.add(r)); return roles.filter(r => skillOf(r) || !OPTIONAL_ROLES.includes(r)) }
+const sk = role => skillOf(role)
+  ? `the "${skillOf(role)}" skill${roleSource(role) === 'profile' ? '' : ` (the profile maps no skill to "${role}", so the ${roleSource(role)} fallback runs; record role "${role}" and skill "${skillOf(role)}")`}`
+  : OPTIONAL_ROLES.includes(role) ? `(no skill is mapped to the optional "${role}" role: skip that part and record no entry for it)`
+    : `the closest installed skill for the "${role}" role (name it)`
 
 const RULES = `GAUNTLET HARD RULES (every step):
 - Before working, read ${RUN}/ask.md (verbatim ask and follow-ups), ${RUN}/constraints.json, ${RUN}/rules.md and, when present, ${RUN}/brief.md and ${RUN}/answers.json. The owner's words and answers win over everything else.
@@ -245,7 +260,7 @@ const PROOF = {
 }
 function skillMiss(list, roles, register) {
   return roles.filter(role => {
-    const hits = (list || []).filter(e => e && (e.role === role || (SKILLS[role] && e.skill === SKILLS[role])))
+    const hits = (list || []).filter(e => e && (e.role === role || (skillOf(role) && e.skill === skillOf(role))))
     const chk = PROOF[role] || PROOF.default
     return !hits.some(e => chk(e) && (role !== 'voice' || !register || (e.samples || []).some(s => s.register === register)))
   })
@@ -323,7 +338,7 @@ const LENS = {
   copy: { key: 'copy-cro', roles: ['copy', 'cro'], who: `a conversion copywriter. Invoke ${sk('copy')} and ${sk('cro')}: one primary action, every line has a job (orient, prove, de-risk, answer an objection, drive the click), zero-context reader, word budget. Put exact replacement copy in each fix.` },
   domain: { key: 'domain', who: `a domain expert for this system (money, statistics, fraud, the business mechanic). Check the domain model in ${RUN}/brief.md and ${RUN}/ground-truth/domain.md against how it really works today, with sources (code paths, threads, merged work). A mock or plan built on a mechanic that does not work that way is a high finding.` },
   goal: { key: 'goal-fidelity', who: `the goal-fidelity judge. Re-read ${RUN}/ask.md now. Score how well the work serves the goal in the owner's words and the decision it informs, on the surface and audience the owner named. Flag any drift toward a different, safer or smaller goal, a different surface, or a different framing as a high finding.` },
-  market: { key: 'market-evidence', roles: ['market_research'], who: `the market-evidence lens (owner rubric: "do you have great examples of market leaders doing that?"). Invoke ${sk('market_research')}. List every change to a UX norm in the work (placement, flow, pattern, naming, a new step). For each, find market-leader examples doing the same thing, with links or captures saved to ${RUN}/review/market/. A norm change with no example is a high finding.` },
+  market: { key: 'market-evidence', roles: ['market_research'], who: `the market-evidence lens (owner rubric: "do you have great examples of market leaders doing that?"). ${mapped('market_research') ? `Invoke ${sk('market_research')}.` : 'No market-research skill is mapped: find the examples with web search and link each one.'} List every change to a UX norm in the work (placement, flow, pattern, naming, a new step). For each, find market-leader examples doing the same thing, with links or captures saved to ${RUN}/review/market/. A norm change with no example is a high finding.` },
   readability: { key: 'readability', measures: ['words_total', 'first_screen_words', 'phone_screens', 'lint_hits', 'numbers_without_proof', 'agent_dates', 'event_date_mismatches'], who: `the readability auditor (G5 hard measures). Use the visible text saved next to each final render by ${TOOLS}/shoot.mjs (*.txt and *.firstscreen.txt; shoot the final pages yourself if they are missing). Run python3 ${TOOLS}/text-audit.py words on them and ${LINT} on the deliverable. Run ${DATES} on the deliverable, ${RUN}/brief.md and any plan, phase list or decision card text: every calendar date must be owner-set, stakeholder-set or measured in ${RUN}/facts.json; an agent-estimated date is a hit even when it looks reasonable. A date that was in the page before this run passes only through a backup intake recorded in ${RUN}/facts.intake-manifest.json (any later backup passes nothing). You cannot tell an owner's date from an agent's, so never back up, snapshot or edit ${RUN}/facts.json to make a date pass: count every flagged date in agent_dates and raise it as a finding quoting its line; the fixer replaces an agent date with the phase and its done_when, and restores an owner date from its source, never deletes it. Freeze and deadline dates: run python3 ${TOOLS}/date-check.py events ${FREEZE} <the deliverable and every post text> and python3 ${TOOLS}/date-check.py weekdays <the same files>; report event_date_mismatches as the sum of both mismatch counts (#80: "the Thursday freeze" when the owner said Friday 11/20). Phone screens: run python3 ${TOOLS}/text-audit.py screens <the final pages' 390 *.meta.json from shoot.mjs> --brief ${RUN}/brief.md --before ${RUN}/shots/before --profile ${PROFILE} --max ${PHONE_MAX} (exit 2 means the brief has no "Phone screens: N" budget; exit 1 also when the budget itself is over its cap, today's count or ${PHONE_MAX}, with no owner OK given after the run started: both are high findings, never a pass). Report measures: words_total (limit: the "Word budget: N" line in ${RUN}/brief.md, which the gate reads itself with text-audit.py brief-limits; give the before count from ${RUN}/shots/before/), first_screen_words (limit ${FIRST_SCREEN}; the first screen must also answer the 5-second question), phone_screens (value: the most phone screens any final page takes at 390; limit: the brief's budget; cmd: the screens command, which must exit 0), lint_hits (limit 0), numbers_without_proof (limit 0), agent_dates (limit 0; phases with done_when replace estimated dates, and an owner-set date is never removed to make this pass), event_date_mismatches (limit 0). Each miss is a high finding; any new term needs a one-line plain explanation.` },
   context: { key: 'real-context', measures: ['rendered_in_real_page', 'surrounding_missing', 'added_height_measured', 'real_data', 'desktop_first'], who: `the real-context auditor (G2). Every option and the final render must sit INSIDE the real page with its real surrounding content (for example the buy box, header, nav and neighbouring sections), real data, desktop 1440 first. Run python3 ${TOOLS}/context-check.py on every meta.json of the work under review (${RUN}/designs/*/meta.json) --out ${RUN}/review/context.json, then open the PNGs it lists and confirm with your own eyes that the meta is true: a gray or blank stand-in page, a "product media" placeholder, a missing buy box, invented numbers or a phone-only mock is a high finding even when the meta says otherwise. Report measures rendered_in_real_page (1 or 0, ok only at 1), surrounding_missing (limit 0), added_height_measured (1 or 0), real_data (1 or 0), desktop_first (1 or 0), each with the cmd.` },
   complianceVisual: { key: 'compliance-visual', measures: ['intrusive_fixes'], who: `the visual compliance judge (#70). Every compliance, legal or disclosure finding fixed in this run is listed in ${RUN}/ledger.json with kind "compliance". For each, open the rendered page at 1440 and 390 (shoot it with node ${TOOLS}/shoot.mjs if no fresh render exists) and judge the fix as a designer: is it the least intrusive design the rule allows (a disclosure one click away, a short line in the existing style, a tooltip), or did it add a wall of inline text, fear words or extra height? Name the rule that requires it. Report measure intrusive_fixes (limit 0); each intrusive fix is a high finding with a less intrusive compliant alternative in fix.` },
@@ -897,7 +912,7 @@ async function feedbackRound(it, cfg) {
     diff_page: `${last.RD}/diff.html`, diff_pages: diffs, ship: ships.length ? ships : undefined,
     rounds: { feedback: passes.reduce((n, r) => n + r.gate.rounds, 0) }, scores_by_round: passes.flatMap(r => r.gate.history), counts: { feedback: passes.map(r => r.gate.counts) },
     residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
-    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, follow_through: follow.tasks,
+    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, roles: roleReport(), follow_through: follow.tasks,
     review_page: pkg && pkg.review_page, must_open: [...((pkg && pkg.final_pngs) || []), ...ships.flatMap(sh => (sh.coverage && sh.coverage.pngs) || [])], audit, runDir: RUN, orchestrator_next: orchestratorNext(pkg),
     next: status === 'BLOCKED' ? `Send the per-note diff with the residuals and decision cards; do not present the round as done.${pending.length ? ` ${pending.length} note(s) not applied yet.` : ''}`
       : (nextAfter || `Send the owner ${diffs.join(', ')} (one before/after per note) with the updated deliverable.`),
@@ -1156,7 +1171,7 @@ UI GROUND TRUTH. This build changes what people see and has no approved mock, so
 1. For every surface it changes (${JSON.stringify(surfaces || [])}; add any you find in ${RUN}/scope.json or the code map) capture today's screens from production or the base branch, every sibling state, with node ${TOOLS}/shoot.mjs --widths 1440,390 --themes light,dark --out ${RUN}/shots/before/ (it saves each page's text, first-screen text and heading outline next to the PNG).
 2. Back up the source of every page or template the build may touch, from each repo's base branch so the backup shows the pages before this run: python3 ${TOOLS}/text-audit.py snapshot <files> --out ${RUN}/backup/ --base <the repo's base branch> (run it once per repo; no --facts: intake is over, so snapshot --facts is refused and only the pages intake backed up count as owner dates; the nothing-lost check still uses this backup). If a page here was not in ${RUN}/facts.intake-manifest.json and holds dates, list them in your summary as dates the owner must confirm: never add them to ${RUN}/facts.json.
 3. List the signature elements of the current UI (shapes, lockups, colors, type scale, placement) in ${RUN}/ground-truth/signature.md; keep them unless the ask changes them.
-4. Brand sheet from live assets (tokens as hex values, type scale) into ${RUN}/ground-truth/brand.md${SKILLS.design_system ? `, using ${sk('design_system')}` : ''}.
+4. Brand sheet from live assets (tokens as hex values, type scale) into ${RUN}/ground-truth/brand.md${mapped('design_system') ? `, using ${sk('design_system')}` : ''}.
 5. Capture 3-6 named exemplars (our own best screens first, then best-in-class; include ${EXEMPLARS.join(', ') || 'the profile defaults'}) into ${RUN}/exemplars/. ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : `List the profile's text anti-exemplars in ${RUN}/exemplars/anti.txt; never draw or generate stand-ins.`}
 Return a short summary with the paths.`, { label: 'truth:ui', phase: phaseName, roles: ['design_system'] })
 }
@@ -1216,7 +1231,7 @@ BUILD in ${r.key} (${r.path}). ${TRACK === 'review' ? 'Rebuild the PRs for this 
 - Work in a new worktree under the profile's worktree root, on one branch for this batch, based on ${r.base || 'the default branch'}. Follow this repo's CLAUDE.md for commits, hooks and branch names; never skip pre-commit hooks.
 - Tests first. Call existing business logic; never duplicate it. No invisible caps or truncation; anything that must stop fails loudly.
 - Data migrations: run a real migrate on a FRESH database (not the dev database, never faked) and report each in migrations. New runtimes, images or services: a smoke run on the real images, reported in runtimes. Check migration numbers against open PRs.
-- When done, invoke ${sk('simplify')} on the diff and apply its fixes. If the profile lists a local review tool, run it time-boxed in the background and fix its findings.${TRACK === 'tool' && SKILLS.plugin_review ? ` Invoke ${sk('plugin_review')} on the plugin or skill and fix its findings; run python3 ${TOOLS}/portability_scrub.py on files and git history.` : ''}
+- When done, invoke ${sk('simplify')} on the diff and apply its fixes. If the profile lists a local review tool, run it time-boxed in the background and fix its findings.${TRACK === 'tool' && mapped('plugin_review') ? ` Invoke ${sk('plugin_review')} on the plugin or skill and fix its findings; run python3 ${TOOLS}/portability_scrub.py on files and git history.` : ''}
 - Commit. Push and open a PR only when the repo's practice needs CI for review; batch pushes to one per round. Never merge.
 - If any rendered surface changed (pages, components, templates, styles, emails, error states, admin), render every changed screen with node ${TOOLS}/shoot.mjs at 1440 then 390, light and dark, into ${RUN}/shots/build/${r.key}/ (before from the base branch, after from yours) and open each PNG.
 Return: branch, worktree path, PR link if any, tests and their results, every changed file, a "not done" list (empty only if nothing is left), migrations and runtimes. Write the same report to ${RUN}/build/${r.key}-report.json.`, { label: `build:${r.key}`, phase: 'Build', schema: BUILD_REPORT, roles: TRACK === 'tool' ? ['simplify', 'plugin_review'] : ['simplify'] })), 'build', 'Build')
@@ -1365,7 +1380,7 @@ const REAL_USE = {
 }
 const VERIFY_LENSES = []
 if (REPOS.length) VERIFY_LENSES.push({ key: 'review', roles: ['review'], who: `the real code reviewer (G7). For each repo, invoke ${sk('review')} on the FINAL commit (a hand-written checklist is not a review). Report its findings with the enum severity and the findings count per repo in the review proof. Read CI results separately from the review.` })
-VERIFY_LENSES.push(VERIFY.coverage, { key: 'real-use', roles: TRACK === 'tool' ? ['plugin_review'] : [], who: `the real-use verifier. ${REAL_USE[TRACK] || REAL_USE.build}${TRACK === 'tool' && SKILLS.plugin_review ? ` Invoke ${sk('plugin_review')} on the installed build and report its findings count.` : ''} Save proof under ${RUN}/live/. Any failure is a high finding.` })
+VERIFY_LENSES.push(VERIFY.coverage, { key: 'real-use', roles: TRACK === 'tool' ? ['plugin_review'] : [], who: `the real-use verifier. ${REAL_USE[TRACK] || REAL_USE.build}${TRACK === 'tool' && mapped('plugin_review') ? ` Invoke ${sk('plugin_review')} on the installed build and report its findings count.` : ''} Save proof under ${RUN}/live/. Any failure is a high finding.` })
 // nothing lost and facts on every build (#111 deleted an owner date; F12 over-correction): headings, protected facts, constraints
 VERIFY_LENSES.push({ ...VERIFY.nothingLost, who: `${VERIFY.nothingLost.who} For a build the deliverables are: every changed page (before: ${RUN}/shots/before/*.outline.json or ${RUN}/backup/ from the base branch; after: the same pages shot from the batch branch into ${RUN}/shots/after/ with node ${TOOLS}/shoot.mjs), ${RUN}/spec.md, every PR body (save each with gh pr view --json body into ${RUN}/review/pr-bodies/) and every doc or copy file the diff changes. When no rendered page changed, report missing_headings 0 with cmd "no rendered page changed" and still run the protected and constraints checks on the spec, PR bodies and changed docs.` }, VERIFY.facts)
 // phase plans, PR bodies and decision text carry no agent-estimated dates (#84, #110, F21)
@@ -1458,7 +1473,7 @@ return {
   residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
   decision_cards: allCards,
   gaps: GAPS,
-  skills_recorded: SKILL_LOG.length,
+  skills_recorded: SKILL_LOG.length, roles: roleReport(),
   follow_through: follow.tasks,
   review_page: pkg && pkg.review_page,
   review_post: reviewPost,

@@ -1,0 +1,17 @@
+{
+  "description": "One-time hint after install: run /gauntlet setup when there is no gauntlet profile yet",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/setup.py\" nudge",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

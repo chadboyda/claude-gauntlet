@@ -1,7 +1,7 @@
 ---
 name: gauntlet
 description: This skill should be used when the user asks to "run the gauntlet", "run the full gauntlet", "full gauntlet", "full skill + process gauntlet", "ultracode gauntlet", "/gauntlet", "gauntlet this", "give it the full treatment", "use all the standard skills", "judge it, fix it and ship it", or wants a design, copy, build, research, dashboard or art task done to the highest bar with real context, divergent options, a judge panel, adversarial review, a bounded fix and re-gate loop, real-use verification and a reviewable package.
-version: 0.1.0
+version: 0.2.0
 ---
 
 # Gauntlet
@@ -22,7 +22,7 @@ Resolve these before anything else. Later sources override earlier ones; the ask
 3. Project overlay, if present: `.claude/gauntlet.md` in the repo or workspace root.
 4. The project's `CLAUDE.md` files and the memory directory (decisions ledger, standing rules).
 
-If no profile exists, say so in one line, run with plugin defaults, and offer to create one from `${CLAUDE_PLUGIN_ROOT}/profile.example.md`. Never invent owner preferences; a missing key means "ask once or use the neutral default".
+If no profile exists, say so in one line and run setup first (`/gauntlet` command, section 2b): it writes a profile with the installed skills mapped to roles and asks once before installing the recommended public skills from `registry.json`. A role the profile leaves empty runs the plugin's basic skill (`gauntlet:basic-<role>`) or the Claude Code built-in for it; an unmapped optional role is skipped. Neither ever blocks a run; the report lists them. Never invent owner preferences; a missing key means "ask once or use the neutral default".
 
 ## 2. Non-negotiables
 

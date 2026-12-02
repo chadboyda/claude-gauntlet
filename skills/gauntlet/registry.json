@@ -1,0 +1,432 @@
+{
+  "version": 1,
+  "about": "Public skills that fill each gauntlet role. A role with no installed skill uses its fallback: a Claude Code built-in or the plugin's own basic skill (gauntlet:basic-<role>). Optional roles are skipped when unmapped.",
+  "claude_code_builtins": [
+    "dataviz",
+    "simplify",
+    "code-review",
+    "workflow-authoring",
+    "plugin-authoring"
+  ],
+  "marketplaces": {
+    "intent": {
+      "repo": "ghaida/intent",
+      "url": "https://github.com/ghaida/intent"
+    },
+    "impeccable": {
+      "repo": "pbakaus/impeccable",
+      "url": "https://github.com/pbakaus/impeccable"
+    },
+    "marketingskills": {
+      "repo": "coreyhaines31/marketingskills",
+      "url": "https://github.com/coreyhaines31/marketingskills"
+    },
+    "claude-plugins-official": {
+      "repo": "anthropics/claude-plugins-official",
+      "url": "https://github.com/anthropics/claude-plugins-official"
+    }
+  },
+  "roles": {
+    "intent": {
+      "optional": false,
+      "purpose": "Writes the intent brief before work starts",
+      "match": [
+        "intent",
+        "brief",
+        "journey"
+      ],
+      "options": [
+        {
+          "skill": "intent:intent",
+          "kind": "plugin",
+          "plugin": "intent",
+          "marketplace": "intent",
+          "source": "https://github.com/ghaida/intent",
+          "what": "UX intent framing: journeys, articulation and briefs",
+          "install": [
+            "claude plugin marketplace add ghaida/intent",
+            "claude plugin install intent@intent"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-intent"
+    },
+    "intent_evaluate": {
+      "optional": false,
+      "purpose": "Evaluates UX against the intent brief",
+      "match": [
+        "evaluate",
+        "heuristic",
+        "ux audit"
+      ],
+      "options": [
+        {
+          "skill": "intent:evaluate",
+          "kind": "plugin",
+          "plugin": "intent",
+          "marketplace": "intent",
+          "source": "https://github.com/ghaida/intent",
+          "what": "Heuristic and intent evaluation of a design",
+          "install": [
+            "claude plugin marketplace add ghaida/intent",
+            "claude plugin install intent@intent"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-intent-evaluate"
+    },
+    "inclusion": {
+      "optional": false,
+      "purpose": "Accessibility and inclusion checks",
+      "match": [
+        "include",
+        "inclusion",
+        "accessib",
+        "a11y",
+        "wcag"
+      ],
+      "options": [
+        {
+          "skill": "intent:include",
+          "kind": "plugin",
+          "plugin": "intent",
+          "marketplace": "intent",
+          "source": "https://github.com/ghaida/intent",
+          "what": "Inclusive design and accessibility review",
+          "install": [
+            "claude plugin marketplace add ghaida/intent",
+            "claude plugin install intent@intent"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-inclusion"
+    },
+    "craft": {
+      "optional": false,
+      "purpose": "Design critique and scoring",
+      "match": [
+        "impeccable",
+        "critique",
+        "design review",
+        "craft"
+      ],
+      "options": [
+        {
+          "skill": "impeccable",
+          "kind": "plugin",
+          "plugin": "impeccable",
+          "marketplace": "impeccable",
+          "source": "https://github.com/pbakaus/impeccable",
+          "what": "Design critique, audit and polish for front-end work",
+          "install": [
+            "claude plugin marketplace add pbakaus/impeccable",
+            "claude plugin install impeccable@impeccable"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-craft"
+    },
+    "polish": {
+      "optional": false,
+      "purpose": "Interaction and detail polish",
+      "match": [
+        "polish",
+        "feel better",
+        "interaction",
+        "micro"
+      ],
+      "options": [
+        {
+          "skill": "make-interfaces-feel-better",
+          "kind": "skill-dir",
+          "source": "https://github.com/jakubkrehel/make-interfaces-feel-better",
+          "what": "Detail and interaction polish checklist for interfaces",
+          "install": [
+            "git clone --depth 1 https://github.com/jakubkrehel/make-interfaces-feel-better \"$HOME/.claude/gauntlet-src/make-interfaces-feel-better\"",
+            "mkdir -p \"$HOME/.claude/skills\" && ln -sfn \"$HOME/.claude/gauntlet-src/make-interfaces-feel-better/skills/make-interfaces-feel-better\" \"$HOME/.claude/skills/make-interfaces-feel-better\""
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-polish"
+    },
+    "measure": {
+      "optional": false,
+      "purpose": "Grid and type measurement on the spacing scale",
+      "match": [
+        "measure",
+        "grid",
+        "spacing",
+        "type scale"
+      ],
+      "options": [],
+      "fallback": "gauntlet:basic-measure"
+    },
+    "copy": {
+      "optional": false,
+      "purpose": "Copywriting",
+      "match": [
+        "copywriting",
+        "copy"
+      ],
+      "options": [
+        {
+          "skill": "marketing-skills:copywriting",
+          "kind": "plugin",
+          "plugin": "marketing-skills",
+          "marketplace": "marketingskills",
+          "source": "https://github.com/coreyhaines31/marketingskills",
+          "what": "Marketing and product copywriting",
+          "install": [
+            "claude plugin marketplace add coreyhaines31/marketingskills",
+            "claude plugin install marketing-skills@marketingskills"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-copy"
+    },
+    "cro": {
+      "optional": false,
+      "purpose": "Conversion review",
+      "match": [
+        "cro",
+        "conversion"
+      ],
+      "options": [
+        {
+          "skill": "marketing-skills:cro",
+          "kind": "plugin",
+          "plugin": "marketing-skills",
+          "marketplace": "marketingskills",
+          "source": "https://github.com/coreyhaines31/marketingskills",
+          "what": "Conversion rate optimization for pages and flows",
+          "install": [
+            "claude plugin marketplace add coreyhaines31/marketingskills",
+            "claude plugin install marketing-skills@marketingskills"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-cro"
+    },
+    "copy_edit": {
+      "optional": false,
+      "purpose": "Copy editing",
+      "match": [
+        "copy-edit",
+        "copy edit",
+        "editing",
+        "proofread"
+      ],
+      "options": [
+        {
+          "skill": "marketing-skills:copy-editing",
+          "kind": "plugin",
+          "plugin": "marketing-skills",
+          "marketplace": "marketingskills",
+          "source": "https://github.com/coreyhaines31/marketingskills",
+          "what": "Line editing and copy review",
+          "install": [
+            "claude plugin marketplace add coreyhaines31/marketingskills",
+            "claude plugin install marketing-skills@marketingskills"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-copy-edit"
+    },
+    "email": {
+      "optional": false,
+      "purpose": "Email copy",
+      "match": [
+        "email"
+      ],
+      "options": [
+        {
+          "skill": "marketing-skills:emails",
+          "kind": "plugin",
+          "plugin": "marketing-skills",
+          "marketplace": "marketingskills",
+          "source": "https://github.com/coreyhaines31/marketingskills",
+          "what": "Email sequences and campaign copy",
+          "install": [
+            "claude plugin marketplace add coreyhaines31/marketingskills",
+            "claude plugin install marketing-skills@marketingskills"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-email"
+    },
+    "voice": {
+      "optional": false,
+      "purpose": "Voice matching with real samples",
+      "match": [
+        "voice",
+        "tone",
+        "style guide"
+      ],
+      "options": [],
+      "fallback": "gauntlet:basic-voice"
+    },
+    "humanize": {
+      "optional": false,
+      "purpose": "Removes AI writing tells",
+      "match": [
+        "humaniz",
+        "ai tells",
+        "ai writing"
+      ],
+      "options": [],
+      "fallback": "gauntlet:basic-humanize"
+    },
+    "diverge": {
+      "optional": false,
+      "purpose": "Many distinct directions",
+      "match": [
+        "diverge",
+        "refract",
+        "brainstorm",
+        "variety"
+      ],
+      "options": [],
+      "fallback": "gauntlet:basic-diverge"
+    },
+    "dataviz": {
+      "optional": false,
+      "purpose": "Chart design",
+      "match": [
+        "dataviz",
+        "chart",
+        "visualiz"
+      ],
+      "options": [],
+      "fallback": "dataviz"
+    },
+    "chart_post": {
+      "optional": true,
+      "purpose": "Charts for metrics posted to chat",
+      "match": [
+        "metric",
+        "chart post"
+      ],
+      "options": [],
+      "fallback": null
+    },
+    "decisions": {
+      "optional": false,
+      "purpose": "Decision pack",
+      "match": [
+        "decision"
+      ],
+      "options": [],
+      "fallback": "gauntlet:basic-decisions"
+    },
+    "simplify": {
+      "optional": false,
+      "purpose": "Code simplification",
+      "match": [
+        "simplif"
+      ],
+      "options": [],
+      "fallback": "simplify"
+    },
+    "review": {
+      "optional": false,
+      "purpose": "Code review on the final commit",
+      "match": [
+        "review-pr",
+        "code review",
+        "code-review"
+      ],
+      "options": [
+        {
+          "skill": "pr-review-toolkit:review-pr",
+          "kind": "plugin",
+          "plugin": "pr-review-toolkit",
+          "marketplace": "claude-plugins-official",
+          "source": "https://github.com/anthropics/claude-plugins-official",
+          "what": "Multi-agent pull request review",
+          "install": [
+            "claude plugin marketplace add anthropics/claude-plugins-official",
+            "claude plugin install pr-review-toolkit@claude-plugins-official"
+          ]
+        }
+      ],
+      "fallback": "code-review"
+    },
+    "plugin_review": {
+      "optional": true,
+      "purpose": "Plugin or skill review",
+      "match": [
+        "skill-development",
+        "plugin",
+        "skill review"
+      ],
+      "options": [
+        {
+          "skill": "plugin-dev:skill-development",
+          "kind": "plugin",
+          "plugin": "plugin-dev",
+          "marketplace": "claude-plugins-official",
+          "source": "https://github.com/anthropics/claude-plugins-official",
+          "what": "Plugin and skill authoring guidance and review",
+          "install": [
+            "claude plugin marketplace add anthropics/claude-plugins-official",
+            "claude plugin install plugin-dev@claude-plugins-official"
+          ]
+        }
+      ],
+      "fallback": null
+    },
+    "workflow_authoring": {
+      "optional": false,
+      "purpose": "Workflow script authoring",
+      "match": [
+        "workflow-authoring"
+      ],
+      "options": [],
+      "fallback": "workflow-authoring"
+    },
+    "design_system": {
+      "optional": true,
+      "purpose": "The product's own design system (organization-specific)",
+      "match": [
+        "design system",
+        "design-system",
+        "tokens"
+      ],
+      "options": [],
+      "fallback": null
+    },
+    "brand_voice": {
+      "optional": true,
+      "purpose": "The brand's voice rules (organization-specific)",
+      "match": [
+        "brand voice",
+        "brand-voice"
+      ],
+      "options": [],
+      "fallback": null
+    },
+    "market_research": {
+      "optional": true,
+      "purpose": "Competitor and market examples",
+      "match": [
+        "competitor",
+        "market research"
+      ],
+      "options": [
+        {
+          "skill": "marketing-skills:competitors",
+          "kind": "plugin",
+          "plugin": "marketing-skills",
+          "marketplace": "marketingskills",
+          "source": "https://github.com/coreyhaines31/marketingskills",
+          "what": "Competitor research and profiles",
+          "install": [
+            "claude plugin marketplace add coreyhaines31/marketingskills",
+            "claude plugin install marketing-skills@marketingskills"
+          ]
+        }
+      ],
+      "fallback": null
+    }
+  }
+}
