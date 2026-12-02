@@ -320,9 +320,13 @@ def find_dates(text):
                 pos = m.end()
                 lst = _LIST_DAYS.match(text, pos)
                 if lst:
-                    # "Dec 8, 15 and 22", "Dec 8 and 15", "Dec 8 & 15"
+                    # "Dec 8, 15 and 22", "Dec 8 and 15", "Dec 8 & 15"; a trailing year ("Dec 8 and 15, 2027") belongs to every day
+                    yr = re.match(r",?\s+(\d{4})\b", text[lst.end():])
+                    y = f" {yr.group(1)}" if yr else ""
+                    if y:
+                        out[-1] = (out[-1][0], _date_variants(f"{m.group(1)} {m.group(2)}{y}"), out[-1][2])
                     for dm in re.finditer(r"\d{1,2}", lst.group(0)):
-                        out.append((dm.group(0), _date_variants(f"{m.group(1)} {dm.group(0)}"), pos + dm.start()))
+                        out.append((dm.group(0), _date_variants(f"{m.group(1)} {dm.group(0)}{y}"), pos + dm.start()))
                 else:
                     r = _RANGE_END.match(text, pos)
                     if r:
@@ -546,8 +550,9 @@ def _measured_ok(r, facts_path):
                 continue
         return out
 
-    want = days(str(r.get("value") or r.get("claim") or ""), need_year=True)
-    if not want or len(want) < len(_value_date_groups(r)):
+    want = sorted(set(days(str(r.get("value") or r.get("claim") or ""), need_year=True)))
+    groups_all = _value_date_groups(r)
+    if not want or len(want) < len(groups_all) or not all(any(re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) for v in g) for g in groups_all):
         return False, "write a measured value as dates with their year (2026-11-01, or Nov 1, 2026), so each day is matched exactly"
     try:
         have = set(days(read(str(f))[0], need_year=True))
@@ -1618,6 +1623,10 @@ def _self_test():
     expect("a score is not a date", not find_dates("we scored 5/10 on the survey"), str(find_dates("we scored 5/10 on the survey")))
     expect("a dated card with an undated row", not _date_card_ok({"value": "Mar 4", "card": "c15", "quote": "Yes"}, r, _value_date_groups({"value": "Mar 4"}))[0], "")
     expect("a hedged ISO slot", _ymd("2026-12-08 or later") is None, str(_ymd("2026-12-08 or later")))
+    got = [vs for _r, vs, _s in find_dates("Dec 8 and 15, 2027")]
+    expect("a list's trailing year applies to every day", all("2027-12-08" in v or "2027-12-15" in v for v in got) and len(got) == 2, str(got))
+    expect("a measured endpoint without its year is refused",
+           not _measured_ok({"value": "Nov 1, 2020 and Nov 1, 2020 to Nov 30", "set_by": "measured", "evidence": "data/orders.csv", "query": "q"}, str(facts))[0], "")
     expect("a 2-digit year is a year", "2026-12-08" in _date_variants("12/8/26") and not _same_value("12/8/26", "12/8/27"), str(_date_variants("12/8/26")))
     expect("same value keeps its year", not _same_value("2026-12-08", "2027-12-08") and _same_value("Dec 8", "12/8"), "")
     for txt, want in [("The freeze is 11/20 (Friday).", "nov 20"), ("ETA: 12/18", "dec 18"), ("Target 12/18", "dec 18"),
