@@ -64,6 +64,7 @@ import importlib.util
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.dont_write_bytecode = True   # never leave __pycache__ (with this machine's paths) inside the plugin
@@ -229,7 +230,7 @@ def review_page_problems(run, result, must):
     for s in srcs:
         if s.startswith(("data:", "http://", "https://")):
             continue
-        if not (index.parent / s.split("#")[0].split("?")[0]).exists():
+        if not (index.parent / urllib.parse.unquote(urllib.parse.urlsplit(s).path)).exists():
             out.append(f"{index}: image {s} does not exist (relative to review/)")
     return out
 
@@ -531,6 +532,7 @@ def _self_test_shape():
         ("vague humanize proof", make(wf, [voice, human | {"proof": "ran it", "changed": "done"}]), False, "humanize entry"),
         ("build run needs no voice", make(wf | {"tracks": ["build"]}, []), True, ""),
         ("BLOCKED run with shots but no review page (the smoke run)", make(wf, [voice, human], index=None), False, "review page"),
+        ("a percent-encoded image path that exists", make(wf, [voice, human], index=page.replace("after.png", "after%2Epng?v=1")), True, ""),
         ("review page pointing at a missing image", make(wf, [voice, human], index=page.replace("after.png", "gone.png")), False, "does not exist"),
         ("NEEDS_OWNER owes no review page", make(wf, [voice, human], status="NEEDS_OWNER", index=None, shots=False), True, ""),
         ("AWAITING_PICK with a sheet to look at owes the page", make(wf, [voice, human], status="AWAITING_PICK", index=None), False, "review page"),

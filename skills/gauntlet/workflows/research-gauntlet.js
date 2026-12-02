@@ -788,8 +788,8 @@ const PREVIEWS = []
 async function milestonePreview(milestone, pieces, stillChecking) {
   const slug = milestone.toLowerCase().replace(/\W+/g, '-')
   if (QUIET) {
-    // a quiet run (smoke, test, headless) never sends or opens a preview: the pieces are listed for the report
-    PREVIEWS.push({ milestone, sent: false, where: `${RUN}/previews/${slug}.html`, reason: 'quiet run: previews are not sent or opened', pieces })
+    // a quiet run (smoke, test, headless) skips the preview step: nothing is written, sent or opened; the gated pieces are listed for the report
+    PREVIEWS.push({ milestone, sent: false, where: '', reason: `quiet run: no preview is written, sent or opened (${slug})`, pieces })
     log(`preview ${milestone}: not sent (quiet run)`)
     return { sent: false, reason: 'quiet run' }
   }

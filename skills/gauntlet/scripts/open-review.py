@@ -89,12 +89,20 @@ def main(argv):
     opts = {argv[i]: argv[i + 1] for i in range(2, len(argv) - 1) if argv[i].startswith("--")}
     page = Path(opts.get("--page", run / "review" / "index.html")).expanduser().resolve()
     res, cmd = decide(run, page, os.environ, opts.get("--profile"))
-    if cmd and "--dry-run" not in argv:
-        subprocess.run(cmd, check=False)
-        (run / "review" / "owner-open.json").write_text(json.dumps(
-            {"page": str(page), "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "command": cmd}, indent=2))
     if cmd:
         res["command"] = cmd
+    if cmd and "--dry-run" not in argv:
+        try:
+            rc = subprocess.run(cmd, check=False).returncode
+        except OSError as ex:
+            rc = f"{type(ex).__name__}: {ex}"
+        if rc != 0:
+            # leave no record, so a fixed opener can try again
+            res = {"opened": False, "reason": f"the opener failed ({rc})", "command": cmd}
+            print(json.dumps(res))
+            return 1
+        (run / "review" / "owner-open.json").write_text(json.dumps(
+            {"page": str(page), "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "command": cmd}, indent=2))
     print(json.dumps(res))
     return 1 if (not res["opened"] and res["reason"].startswith("no review page")) else 0
 
@@ -136,6 +144,26 @@ def _self_test():
         if res["opened"] != want or (want and not cmd):
             bad += 1
             print(f"FAIL {name}: {res}")
+    # a failing opener leaves no record, so the run can try again
+    import contextlib
+    import io
+    r = make()
+    (r / "p.md").write_text("```yaml\ndelivery:\n  open_command: \"false <file>\"\n```\n")
+    with contextlib.redirect_stdout(io.StringIO()):
+        old = os.environ.get("CLAUDE_CODE_ENTRYPOINT"), os.environ.get("GAUNTLET_NO_OPEN")
+        os.environ["CLAUDE_CODE_ENTRYPOINT"] = "cli"
+        os.environ.pop("GAUNTLET_NO_OPEN", None)
+        try:
+            rc = main(["open-review.py", str(r), "--profile", str(r / "p.md")])
+        finally:
+            for k, v in zip(("CLAUDE_CODE_ENTRYPOINT", "GAUNTLET_NO_OPEN"), old):
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+    if rc != 1 or (r / "review" / "owner-open.json").exists():
+        bad += 1
+        print(f"FAIL a failed opener must not record an open (rc={rc})")
     cmd = command_for(Path("/x/review/index.html"), None)
     if cmd[-1] != "/x/review/index.html":
         bad += 1
