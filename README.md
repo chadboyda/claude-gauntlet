@@ -58,6 +58,21 @@ Flags: `--track`, `--size s|m|l`, `--stop-at mock|preview|merge|live`, `--dry-ru
 
 When multi-agent orchestration is allowed, the command copies the matching template into the run folder and runs it with the Workflow tool; otherwise it runs the same phases inline with subagents.
 
+## Known residuals
+
+The owner-OK and owner-date guards fail closed: anything they cannot parse counts as "not OK to share" or "date not
+owner-set", so a gap there blocks work and asks for a card, never lets a share or an agent date through. These gaps
+remain (tracked in issue #2):
+
+- **Date spellings the finder does not read** pass `text-audit.py dates` unflagged: bare month/day forms outside the
+  documented set ("Phase 2 - 12/18" with a hyphen, "Go-live 12/18", "Kickoff 12/18", "Phase 2 (12/18)", "The 12/18
+  launch", "Monday 12/14", "Week of 12/14", "12/14 - 12/18"), and the second day in "Dec 8 or 9" and "Dec 8/9". A date
+  followed by a clock time ("Feb 2 at 9am") is treated as a timestamp by design.
+- **Strict refusals that need a card or a rewrite:** any owner message after the share yes (even "thanks!") means
+  asking again; an owner date mentioned in chat after intake needs a date card ("Use <date> for <what>?"); a measured
+  window must carry its year on each end ("Nov 1, 2026 to Nov 30, 2026"); a share to a channel, the public or a
+  person needs its own card.
+
 ## Layout
 
 ```

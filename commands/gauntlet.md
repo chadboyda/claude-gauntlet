@@ -9,7 +9,7 @@ Raw arguments: $ARGUMENTS
 
 ## 1. Load the skill first
 
-Invoke the `gauntlet` skill (from this plugin) with the Skill tool before doing anything else, and follow it exactly. Record the invocation in the run's `skills.json` once the run folder exists.
+Invoke the `gauntlet` skill (from this plugin) with the Skill tool before doing anything else, and follow it exactly. The workflow templates write the run's `skills.json` themselves; never write its entries by hand.
 
 ## 2. Parse the arguments
 
@@ -20,7 +20,7 @@ Invoke the `gauntlet` skill (from this plugin) with the Skill tool before doing 
   - `--stop-at mock|preview|merge|live`: force the stop point. Without it, use the defaults (live for builds, preview for design, copy and plans; strict risk stops at preview before merge).
   - `--no-ship`: never merge, deploy, send or post; stop at merge-ready or preview.
   - `--dry-run`: print the plan only (skill section 5). Start no agents and write no files.
-  - `--variants N`: number of options in Diverge (12 is the art default).
+  - `--variants N`: number of options in Diverge (12 is the art default). Pass it as `variants` in the Workflow args.
   - `--budget $`: spend cap for paid steps. Pass it as `budgetUsd` in the Workflow args. Paid steps inside the cap run after their measured cost is logged; anything over it (or any paid step without a cap) stops with `AWAITING_COST_OK` until the owner OKs the stated cost.
   - `--resume`: find the most recent run folder for this ask under the profile's runs root and resume its `workflow.js` with `resumeFromRunId` (or continue the inline phases from `ledger.json`).
 - If the ask text is empty, use the most recent request in this conversation that the owner asked to gauntlet, and quote it back in the restatement.
@@ -32,14 +32,14 @@ Invoke the `gauntlet` skill (from this plugin) with the Skill tool before doing 
 3. If `--dry-run`: print the plan with the exact Workflow `args` JSON and stop.
 4. Otherwise run the matching template from `${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/workflows/` with the Workflow tool when multi-agent orchestration is allowed (copy it into the run folder first). Pass `toolsDir: "${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts"`, the profile's skill-role map as `skills`, its `voice`, `calibration` and `concurrency` keys as the args of the same names, `anti_exemplars.items` as `antiExemplars`, `art.banned_models` as `bannedModels`, `delivery.deliver_within_minutes` as `deliverWithinMinutes`, `ship.watch_minutes` as `watchMinutes` (build: `strict` for the strict class, else `default`), `readability.phone_screens_max` as `phoneScreensMax`, `budgetUsd` from `--budget` (or the profile's `spend.per_run_usd`), `postMetrics: true` when the run will post numbers to chat (they go out as a chart through the profile's `chart_post` skill), the reader as `audience`, and the requester's thread and artifact links as `channels`. When orchestration is not allowed, run the same phases inline with subagents.
 5. For more than one track, chain them: design or copy first to an approved preview, then build with that preview as `approvedMock`.
-6. Act on the returned `status` exactly as the skill says (`NEEDS_OWNER`, `AWAITING_PICK`, `AWAITING_COST_OK`, `STEER`, `HELD`, `PASS`, `PASS_WITH_RESIDUALS`, `BLOCKED`). Owner answers to decision cards go back in as `answers` (`{card, answer, at}`), and each owner message is appended to `ask.md` as a `## follow-up | owner | <ISO time> | <link>` block.
+6. Act on the returned `status` exactly as the skill says (`NEEDS_OWNER`, `AWAITING_PICK`, `AWAITING_COST_OK`, `STEER`, `HELD`, `PASS`, `PASS_WITH_RESIDUALS`, `BLOCKED`). Owner answers to decision cards go back in as `answers` (`{card, answer, at}`), each card answer is appended to `ask.md` as a `## answer | owner | <its at> | card <id>` block, and each other owner message as a `## follow-up | owner | <ISO time> | <link>` block.
 7. Run the self-audit (skill section 9) yourself before any report:
    - save the whole result to `<run>/review/result.json`;
    - Read every PNG in `must_open` at full size and append `{path, sha256, note, ok}` for each to `<run>/review/opened.json`;
    - run `python3 ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/report-check.py <run>` and report nothing until it exits 0;
    - spot-check any batch output with `spot-sample.py`;
    - treat any entry left in `gaps` as `BLOCKED` (the template's audit already re-ran the steps whose skill proof failed; what remains needs a fix and a resume).
-8. Publishing (G14): after publishing any page, read it back (for a claude.ai Artifact: the read action, with `paths` for its files, into `<run>/review/readback/`), run `node ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/publish-check.mjs diff --before <run>/review/index.html --after <read-back page> --out <run>/review/readback-diff.json`, record `{url, readback, diff_report, audience: "owner", published_at}` in `<run>/review/published.json`, and share the link only after `report-check.py <run> --require-publish` exits 0. Before sharing or posting to anyone else, run `report-check.py <run> --may-share stakeholders --ok-quote "<owner's words>" --text <the text going out>`: the OK must be an owner follow-up or answer given after the owner's `published_at`, never the original ask. Any image converted to another format gets `publish-check.mjs diff --before <original> --after <converted>` first.
+8. Publishing (G14): after publishing any page, read it back (for a claude.ai Artifact: the read action, with `paths` for its files, into `<run>/review/readback/`), run `node ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/publish-check.mjs diff --before <run>/review/index.html --after <read-back page> --out <run>/review/readback-diff.json`, record `{url, readback, diff_report, audience: "owner", published_at}` in `<run>/review/published.json`, and share the link only after `report-check.py <run> --require-publish` exits 0. Before sharing or posting to anyone else, run `report-check.py <run> --may-share <audience> --url <the owner copy's url> --ok-quote "<owner's words>" --text <the text going out>`: the OK is a yes to the card "Share <url> with <audience>?" (cards.json `{id, question, url, created_at}`; the answer in answers.json is a yes and nothing else, such as "Yes" or "Yes please"), given after that copy's `published_at` with no owner word after it other than another plain yes; an owner chat message is the reason to put the card, never the OK. Record `copy` on a stakeholder entry whose url differs from the owner copy's. Any image converted to another format gets `publish-check.mjs diff --before <original> --after <converted>` first.
 
 ## 4. Report
 
