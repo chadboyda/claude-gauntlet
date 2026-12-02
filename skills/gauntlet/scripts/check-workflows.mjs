@@ -18,6 +18,9 @@
 //     fingerprint and the run start (--expect-manifest-rows, --expect-manifest-sha, --expect-started).
 //  9. The core RULES forbid opening anything on the owner's screen, milestonePreview has a quiet-run branch,
 //     and no prompt line asks an agent to run open -a, xdg-open or osascript (only open-review.py opens, once).
+// 10. Skill-role fallbacks (new user, no profile): an unmapped core role resolves to a Claude Code built-in or to a
+//     plugin basic skill that exists in this plugin, an unmapped optional role is skipped (never blocks), a mapped role
+//     keeps its own skill, and a "<placeholder>" value counts as unmapped.
 //  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
 //     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
@@ -169,6 +172,36 @@ if (coreNames.length > 1) {
   }
   if (crashed.length) { failed++; console.log(`FAIL --help crashes:\n  - ${crashed.join('\n  - ')}`) }
   else console.log(`ok   --help answers cleanly in ${scripts.length} scripts and every text-audit.py subcommand`)
+}
+// 10. skill-role fallbacks, run on the role block of each template
+{
+  const bad = []
+  const pluginSkills = join(here, '..', '..')
+  for (const f of files) {
+    const src = readFileSync(join(dir, f), 'utf8')
+    const b = src.indexOf('// Skill roles.'), e = src.indexOf('const RULES', b)
+    if (b < 0 || e < 0) { bad.push(`${f}: no role block`); continue }
+    const mk = skills => new Function('SKILLS', 'PROFILE', `${src.slice(b, e)}; return { need, sk, skillOf, roleSource, roleReport, mapped, BASIC_ROLES, FALLBACK }`)(skills, '~/p.md')
+    const none = mk({})
+    const got = none.need('voice', 'humanize', 'review', 'brand_voice', 'design_system')
+    if (JSON.stringify(got) !== JSON.stringify(['voice', 'humanize', 'review'])) bad.push(`${f}: need() with no profile gave ${JSON.stringify(got)}`)
+    if (none.skillOf('voice') !== 'gauntlet:basic-voice' || none.roleSource('voice') !== 'basic') bad.push(`${f}: unmapped voice did not fall back to the basic skill`)
+    if (none.skillOf('copy_edit') !== 'gauntlet:basic-copy-edit') bad.push(`${f}: basic skill names use dashes`)
+    if (none.skillOf('review') !== 'code-review' || none.roleSource('review') !== 'built-in') bad.push(`${f}: unmapped review did not fall back to the built-in code-review`)
+    if (none.roleSource('brand_voice') !== 'skipped') bad.push(`${f}: unmapped optional role is not reported as skipped`)
+    const rep = none.roleReport()
+    if (!rep.some(r => r.role === 'design_system' && r.source === 'skipped') || !rep.some(r => r.role === 'voice' && r.source === 'basic')) bad.push(`${f}: roleReport() misses asked roles`)
+    for (const r of none.BASIC_ROLES) {
+      const dirName = none.FALLBACK[r].replace('gauntlet:', '')
+      if (!existsSync(join(pluginSkills, dirName, 'SKILL.md'))) bad.push(`${f}: basic skill ${dirName} is missing from skills/`)
+    }
+    const some = mk({ voice: 'my-voice', craft: '<design critique skill>', design_system: 'my-ds' })
+    if (some.skillOf('voice') !== 'my-voice' || some.roleSource('voice') !== 'profile' || /fallback/.test(some.sk('voice'))) bad.push(`${f}: a mapped role lost its own skill`)
+    if (some.roleSource('craft') !== 'basic') bad.push(`${f}: a "<placeholder>" value was treated as mapped`)
+    if (JSON.stringify(some.need('design_system')) !== '["design_system"]') bad.push(`${f}: a mapped optional role was dropped`)
+  }
+  if (bad.length) { failed++; console.log(`FAIL skill-role fallbacks:\n  - ${bad.join('\n  - ')}`) }
+  else console.log(`ok   skill-role fallbacks resolve in ${files.length} templates (basics exist, optional roles skip, mapped roles kept)`)
 }
 rmSync(tmp, { recursive: true, force: true })
 process.exit(failed ? 1 : 0)

@@ -96,15 +96,29 @@ const DATES = `python3 ${TOOLS}/text-audit.py dates --facts ${RUN}/facts.json`
 // metrics posted to chat go out as a chart through the chart_post role (R6.7); detected from the intake surfaces or args.postMetrics
 const CHAT_SURFACE = /\b(slack|chat|channel|thread|dm|canvas|#[a-z0-9-]+)\b/i
 const postsMetrics = it => A.postMetrics === true || ((it && it.surfaces) || []).some(s => CHAT_SURFACE.test(String(s)))
-const CHART_ROLE = () => (SKILLS.chart_post ? 'chart_post' : 'dataviz')
+const CHART_ROLE = () => (mapped('chart_post') ? 'chart_post' : 'dataviz')
 
-// Skill roles. Optional roles count only when the profile maps them (args.skills); core roles always count.
+// Skill roles. A role the profile maps (args.skills) runs that skill with its full proof check. An unmapped core role
+// falls back to a Claude Code built-in or to this plugin's basic skill (gauntlet:basic-<role>), with the same proof
+// check, so a new user with no profile and no extra skills never blocks on a missing skill. An unmapped optional role is
+// skipped. Every role the run asked for, and where its skill came from, is returned as `roles` for the report.
 const OPTIONAL_ROLES = ['brand_voice', 'design_system', 'chart_post', 'market_research', 'plugin_review']
-const need = (...roles) => roles.filter(r => !OPTIONAL_ROLES.includes(r) || SKILLS[r])
-const sk = role => SKILLS[role]
-  ? `the "${SKILLS[role]}" skill`
-  : (OPTIONAL_ROLES.includes(role) ? `(no skill is mapped to the optional "${role}" role; skip it)`
-    : `the skill ${PROFILE} maps to the "${role}" role (if it maps none, use the closest installed skill and name it)`)
+const BASIC_ROLES = ['intent', 'intent_evaluate', 'inclusion', 'craft', 'polish', 'measure', 'copy', 'cro', 'copy_edit', 'email', 'voice', 'humanize', 'diverge', 'decisions']
+const FALLBACK = {
+  dataviz: 'dataviz', simplify: 'simplify', review: 'code-review', workflow_authoring: 'workflow-authoring',
+  ...Object.fromEntries(BASIC_ROLES.map(r => [r, `gauntlet:basic-${r.replace(/_/g, '-')}`])),
+}
+// a value still holding the example's "<placeholder>" counts as unmapped
+const mapped = role => typeof SKILLS[role] === 'string' && SKILLS[role].trim() !== '' && !SKILLS[role].trim().startsWith('<')
+const skillOf = role => mapped(role) ? SKILLS[role].trim() : (OPTIONAL_ROLES.includes(role) ? '' : (FALLBACK[role] || ''))
+const roleSource = role => mapped(role) ? 'profile'
+  : OPTIONAL_ROLES.includes(role) ? 'skipped' : !FALLBACK[role] ? 'unmapped' : BASIC_ROLES.includes(role) ? 'basic' : 'built-in'
+const ROLES_ASKED = new Set()
+const roleReport = () => [...ROLES_ASKED].sort().map(r => ({ role: r, skill: skillOf(r), source: roleSource(r) }))
+const need = (...roles) => { roles.forEach(r => ROLES_ASKED.add(r)); return roles.filter(r => skillOf(r) || !OPTIONAL_ROLES.includes(r)) }
+const sk = role => skillOf(role)
+  ? `the "${skillOf(role)}" skill${roleSource(role) === 'profile' ? '' : ` (the profile maps no skill to "${role}", so the ${roleSource(role)} fallback runs; record role "${role}" and skill "${skillOf(role)}")`}`
+  : `the closest installed skill for the "${role}" role (name it)`
 
 const RULES = `GAUNTLET HARD RULES (every step):
 - Before working, read ${RUN}/ask.md (verbatim ask and follow-ups), ${RUN}/constraints.json, ${RUN}/rules.md and, when present, ${RUN}/brief.md and ${RUN}/answers.json. The owner's words and answers win over everything else.
@@ -237,7 +251,7 @@ const PROOF = {
 }
 function skillMiss(list, roles, register) {
   return roles.filter(role => {
-    const hits = (list || []).filter(e => e && (e.role === role || (SKILLS[role] && e.skill === SKILLS[role])))
+    const hits = (list || []).filter(e => e && (e.role === role || (skillOf(role) && e.skill === skillOf(role))))
     const chk = PROOF[role] || PROOF.default
     return !hits.some(e => chk(e) && (role !== 'voice' || !register || (e.samples || []).some(s => s.register === register)))
   })
@@ -889,7 +903,7 @@ async function feedbackRound(it, cfg) {
     diff_page: `${last.RD}/diff.html`, diff_pages: diffs, ship: ships.length ? ships : undefined,
     rounds: { feedback: passes.reduce((n, r) => n + r.gate.rounds, 0) }, scores_by_round: passes.flatMap(r => r.gate.history), counts: { feedback: passes.map(r => r.gate.counts) },
     residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
-    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, follow_through: follow.tasks,
+    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, roles: roleReport(), follow_through: follow.tasks,
     review_page: pkg && pkg.review_page, must_open: [...((pkg && pkg.final_pngs) || []), ...ships.flatMap(sh => (sh.coverage && sh.coverage.pngs) || [])], audit, runDir: RUN, orchestrator_next: orchestratorNext(pkg),
     next: status === 'BLOCKED' ? `Send the per-note diff with the residuals and decision cards; do not present the round as done.${pending.length ? ` ${pending.length} note(s) not applied yet.` : ''}`
       : (nextAfter || `Send the owner ${diffs.join(', ')} (one before/after per note) with the updated deliverable.`),
@@ -957,7 +971,7 @@ const GT = [
   { key: 'code', task: `Map the code: every entry point that renders this, the components and tokens to reuse, and prior art already built. Write ${RUN}/ground-truth/code-map.md.` },
   { key: 'domain', task: `Domain mechanic: how this works today, from code, threads and merged work; what already exists or was already fixed. Write ${RUN}/ground-truth/domain.md with a source for every claim. The domain-model gate checks this before any mock.` },
   { key: 'surfaces', task: `Surface inventory: every place that renders this feature (pages, emails and flows, admin, posts, images, sibling states). Merge each into ${RUN}/scope.json as a surface item with its source.` },
-  { key: 'brand', roles: ['design_system'], task: `Brand sheet from live assets (tokens as hex values, type scale, live hero art, campaign creative when this is campaign work) into ${RUN}/ground-truth/brand.md${SKILLS.design_system ? `, using ${sk('design_system')}` : ''}. Capture 3-6 named exemplars (our own best screens first, then best-in-class; include ${EXEMPLARS.join(', ') || 'the profile defaults'}) into ${RUN}/exemplars/. ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : 'The profile has no anti-exemplar captures; list its text anti-exemplars in ' + RUN + '/exemplars/anti.txt and never draw or generate stand-ins.'}` },
+  { key: 'brand', roles: ['design_system'], task: `Brand sheet from live assets (tokens as hex values, type scale, live hero art, campaign creative when this is campaign work) into ${RUN}/ground-truth/brand.md${mapped('design_system') ? `, using ${sk('design_system')}` : ''}. Capture 3-6 named exemplars (our own best screens first, then best-in-class; include ${EXEMPLARS.join(', ') || 'the profile defaults'}) into ${RUN}/exemplars/. ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : 'The profile has no anti-exemplar captures; list its text anti-exemplars in ' + RUN + '/exemplars/anti.txt and never draw or generate stand-ins.'}` },
 ]
 if (IS_DATA) GT.push({ key: 'data', task: `Data inventory: the real questions the team asks (from its threads), live production data shapes from every source system, and the components of dashboards the owner already likes. Write ${RUN}/ground-truth/data.md.` })
 if (IS_ART) GT.push({ key: 'inspiration', task: `Inspiration research: world-class references and current trends for this kind of art; name the specific visual moves worth borrowing; note the current year and the brand's own vocabulary. Write ${RUN}/ground-truth/inspiration.md with images in ${RUN}/exemplars/.` })
@@ -1029,7 +1043,7 @@ NARROW from the owner's pick: "${A.pick}". The cost was stated and approved. Go 
   const made = await pipeline(DIRS,
     d => step(`${CTX}
 DIRECTION ${d.key}: ${d.brief}
-Build this option IN real context: inject into the real page DOM, or use the real components with real data. Skill chain, each through the Skill tool: ${sk('intent')} -> ${sk('craft')} -> ${sk('copy')} with ${sk('voice')} on all copy (brand register, real samples) -> ${SKILLS.design_system ? `${sk('design_system')} for components and tokens -> ` : ''}art only if a slot needs it (profile image models, cost stated first) -> ${sk('polish')}.
+Build this option IN real context: inject into the real page DOM, or use the real components with real data. Skill chain, each through the Skill tool: ${sk('intent')} -> ${sk('craft')} -> ${sk('copy')} with ${sk('voice')} on all copy (brand register, real samples) -> ${mapped('design_system') ? `${sk('design_system')} for components and tokens -> ` : ''}art only if a slot needs it (profile image models, cost stated first) -> ${sk('polish')}.
 Render with node ${TOOLS}/shoot.mjs at 1440 then 390, light and dark, every state in ${RUN}/brief.md, into ${RUN}/designs/${d.key}/. The capture must show the change INSIDE the real page with its real surrounding content (for example the buy box, header, nav and neighbouring sections), never a gray or blank stand-in page or a placeholder block. Measure the height each change adds and write ${RUN}/designs/${d.key}/meta.json: {rendered_in (the real page URL or local copy you injected into), surrounding [{element, present, png}], added_height_px, data_source (where the real data came from, with date and n), widths (1440 first), pngs, states}. Check it with python3 ${TOOLS}/context-check.py ${RUN}/designs/${d.key}/meta.json and fix until it exits 0. Open every PNG.
 Return a short summary.`, { label: `design:${d.key}`, phase: 'Diverge', roles: ['intent', 'craft', 'copy', 'voice', 'polish', 'design_system'], register: 'brand_page' }),
     (summary, d) => agent(`${CTX}
@@ -1149,7 +1163,7 @@ return {
   decision_cards: allCards,
   owner_pick: OWNER_PICK,
   gaps: GAPS,
-  skills_recorded: SKILL_LOG.length,
+  skills_recorded: SKILL_LOG.length, roles: roleReport(),
   follow_through: follow.tasks,
   review_page: pkg && pkg.review_page,
   must_open: (pkg && pkg.final_pngs) || [],

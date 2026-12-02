@@ -104,15 +104,29 @@ const DATES = `python3 ${TOOLS}/text-audit.py dates --facts ${RUN}/facts.json`
 // metrics posted to chat go out as a chart through the chart_post role (R6.7); detected from the intake surfaces or args.postMetrics
 const CHAT_SURFACE = /\b(slack|chat|channel|thread|dm|canvas|#[a-z0-9-]+)\b/i
 const postsMetrics = it => A.postMetrics === true || ((it && it.surfaces) || []).some(s => CHAT_SURFACE.test(String(s)))
-const CHART_ROLE = () => (SKILLS.chart_post ? 'chart_post' : 'dataviz')
+const CHART_ROLE = () => (mapped('chart_post') ? 'chart_post' : 'dataviz')
 
-// Skill roles. Optional roles count only when the profile maps them (args.skills); core roles always count.
+// Skill roles. A role the profile maps (args.skills) runs that skill with its full proof check. An unmapped core role
+// falls back to a Claude Code built-in or to this plugin's basic skill (gauntlet:basic-<role>), with the same proof
+// check, so a new user with no profile and no extra skills never blocks on a missing skill. An unmapped optional role is
+// skipped. Every role the run asked for, and where its skill came from, is returned as `roles` for the report.
 const OPTIONAL_ROLES = ['brand_voice', 'design_system', 'chart_post', 'market_research', 'plugin_review']
-const need = (...roles) => roles.filter(r => !OPTIONAL_ROLES.includes(r) || SKILLS[r])
-const sk = role => SKILLS[role]
-  ? `the "${SKILLS[role]}" skill`
-  : (OPTIONAL_ROLES.includes(role) ? `(no skill is mapped to the optional "${role}" role; skip it)`
-    : `the skill ${PROFILE} maps to the "${role}" role (if it maps none, use the closest installed skill and name it)`)
+const BASIC_ROLES = ['intent', 'intent_evaluate', 'inclusion', 'craft', 'polish', 'measure', 'copy', 'cro', 'copy_edit', 'email', 'voice', 'humanize', 'diverge', 'decisions']
+const FALLBACK = {
+  dataviz: 'dataviz', simplify: 'simplify', review: 'code-review', workflow_authoring: 'workflow-authoring',
+  ...Object.fromEntries(BASIC_ROLES.map(r => [r, `gauntlet:basic-${r.replace(/_/g, '-')}`])),
+}
+// a value still holding the example's "<placeholder>" counts as unmapped
+const mapped = role => typeof SKILLS[role] === 'string' && SKILLS[role].trim() !== '' && !SKILLS[role].trim().startsWith('<')
+const skillOf = role => mapped(role) ? SKILLS[role].trim() : (OPTIONAL_ROLES.includes(role) ? '' : (FALLBACK[role] || ''))
+const roleSource = role => mapped(role) ? 'profile'
+  : OPTIONAL_ROLES.includes(role) ? 'skipped' : !FALLBACK[role] ? 'unmapped' : BASIC_ROLES.includes(role) ? 'basic' : 'built-in'
+const ROLES_ASKED = new Set()
+const roleReport = () => [...ROLES_ASKED].sort().map(r => ({ role: r, skill: skillOf(r), source: roleSource(r) }))
+const need = (...roles) => { roles.forEach(r => ROLES_ASKED.add(r)); return roles.filter(r => skillOf(r) || !OPTIONAL_ROLES.includes(r)) }
+const sk = role => skillOf(role)
+  ? `the "${skillOf(role)}" skill${roleSource(role) === 'profile' ? '' : ` (the profile maps no skill to "${role}", so the ${roleSource(role)} fallback runs; record role "${role}" and skill "${skillOf(role)}")`}`
+  : `the closest installed skill for the "${role}" role (name it)`
 
 const RULES = `GAUNTLET HARD RULES (every step):
 - Before working, read ${RUN}/ask.md (verbatim ask and follow-ups), ${RUN}/constraints.json, ${RUN}/rules.md and, when present, ${RUN}/brief.md and ${RUN}/answers.json. The owner's words and answers win over everything else.
@@ -245,7 +259,7 @@ const PROOF = {
 }
 function skillMiss(list, roles, register) {
   return roles.filter(role => {
-    const hits = (list || []).filter(e => e && (e.role === role || (SKILLS[role] && e.skill === SKILLS[role])))
+    const hits = (list || []).filter(e => e && (e.role === role || (skillOf(role) && e.skill === skillOf(role))))
     const chk = PROOF[role] || PROOF.default
     return !hits.some(e => chk(e) && (role !== 'voice' || !register || (e.samples || []).some(s => s.register === register)))
   })
@@ -897,7 +911,7 @@ async function feedbackRound(it, cfg) {
     diff_page: `${last.RD}/diff.html`, diff_pages: diffs, ship: ships.length ? ships : undefined,
     rounds: { feedback: passes.reduce((n, r) => n + r.gate.rounds, 0) }, scores_by_round: passes.flatMap(r => r.gate.history), counts: { feedback: passes.map(r => r.gate.counts) },
     residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
-    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, follow_through: follow.tasks,
+    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, roles: roleReport(), follow_through: follow.tasks,
     review_page: pkg && pkg.review_page, must_open: [...((pkg && pkg.final_pngs) || []), ...ships.flatMap(sh => (sh.coverage && sh.coverage.pngs) || [])], audit, runDir: RUN, orchestrator_next: orchestratorNext(pkg),
     next: status === 'BLOCKED' ? `Send the per-note diff with the residuals and decision cards; do not present the round as done.${pending.length ? ` ${pending.length} note(s) not applied yet.` : ''}`
       : (nextAfter || `Send the owner ${diffs.join(', ')} (one before/after per note) with the updated deliverable.`),
@@ -1156,7 +1170,7 @@ UI GROUND TRUTH. This build changes what people see and has no approved mock, so
 1. For every surface it changes (${JSON.stringify(surfaces || [])}; add any you find in ${RUN}/scope.json or the code map) capture today's screens from production or the base branch, every sibling state, with node ${TOOLS}/shoot.mjs --widths 1440,390 --themes light,dark --out ${RUN}/shots/before/ (it saves each page's text, first-screen text and heading outline next to the PNG).
 2. Back up the source of every page or template the build may touch, from each repo's base branch so the backup shows the pages before this run: python3 ${TOOLS}/text-audit.py snapshot <files> --out ${RUN}/backup/ --base <the repo's base branch> (run it once per repo; no --facts: intake is over, so snapshot --facts is refused and only the pages intake backed up count as owner dates; the nothing-lost check still uses this backup). If a page here was not in ${RUN}/facts.intake-manifest.json and holds dates, list them in your summary as dates the owner must confirm: never add them to ${RUN}/facts.json.
 3. List the signature elements of the current UI (shapes, lockups, colors, type scale, placement) in ${RUN}/ground-truth/signature.md; keep them unless the ask changes them.
-4. Brand sheet from live assets (tokens as hex values, type scale) into ${RUN}/ground-truth/brand.md${SKILLS.design_system ? `, using ${sk('design_system')}` : ''}.
+4. Brand sheet from live assets (tokens as hex values, type scale) into ${RUN}/ground-truth/brand.md${mapped('design_system') ? `, using ${sk('design_system')}` : ''}.
 5. Capture 3-6 named exemplars (our own best screens first, then best-in-class; include ${EXEMPLARS.join(', ') || 'the profile defaults'}) into ${RUN}/exemplars/. ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : `List the profile's text anti-exemplars in ${RUN}/exemplars/anti.txt; never draw or generate stand-ins.`}
 Return a short summary with the paths.`, { label: 'truth:ui', phase: phaseName, roles: ['design_system'] })
 }
@@ -1216,7 +1230,7 @@ BUILD in ${r.key} (${r.path}). ${TRACK === 'review' ? 'Rebuild the PRs for this 
 - Work in a new worktree under the profile's worktree root, on one branch for this batch, based on ${r.base || 'the default branch'}. Follow this repo's CLAUDE.md for commits, hooks and branch names; never skip pre-commit hooks.
 - Tests first. Call existing business logic; never duplicate it. No invisible caps or truncation; anything that must stop fails loudly.
 - Data migrations: run a real migrate on a FRESH database (not the dev database, never faked) and report each in migrations. New runtimes, images or services: a smoke run on the real images, reported in runtimes. Check migration numbers against open PRs.
-- When done, invoke ${sk('simplify')} on the diff and apply its fixes. If the profile lists a local review tool, run it time-boxed in the background and fix its findings.${TRACK === 'tool' && SKILLS.plugin_review ? ` Invoke ${sk('plugin_review')} on the plugin or skill and fix its findings; run python3 ${TOOLS}/portability_scrub.py on files and git history.` : ''}
+- When done, invoke ${sk('simplify')} on the diff and apply its fixes. If the profile lists a local review tool, run it time-boxed in the background and fix its findings.${TRACK === 'tool' && mapped('plugin_review') ? ` Invoke ${sk('plugin_review')} on the plugin or skill and fix its findings; run python3 ${TOOLS}/portability_scrub.py on files and git history.` : ''}
 - Commit. Push and open a PR only when the repo's practice needs CI for review; batch pushes to one per round. Never merge.
 - If any rendered surface changed (pages, components, templates, styles, emails, error states, admin), render every changed screen with node ${TOOLS}/shoot.mjs at 1440 then 390, light and dark, into ${RUN}/shots/build/${r.key}/ (before from the base branch, after from yours) and open each PNG.
 Return: branch, worktree path, PR link if any, tests and their results, every changed file, a "not done" list (empty only if nothing is left), migrations and runtimes. Write the same report to ${RUN}/build/${r.key}-report.json.`, { label: `build:${r.key}`, phase: 'Build', schema: BUILD_REPORT, roles: TRACK === 'tool' ? ['simplify', 'plugin_review'] : ['simplify'] })), 'build', 'Build')
@@ -1365,7 +1379,7 @@ const REAL_USE = {
 }
 const VERIFY_LENSES = []
 if (REPOS.length) VERIFY_LENSES.push({ key: 'review', roles: ['review'], who: `the real code reviewer (G7). For each repo, invoke ${sk('review')} on the FINAL commit (a hand-written checklist is not a review). Report its findings with the enum severity and the findings count per repo in the review proof. Read CI results separately from the review.` })
-VERIFY_LENSES.push(VERIFY.coverage, { key: 'real-use', roles: TRACK === 'tool' ? ['plugin_review'] : [], who: `the real-use verifier. ${REAL_USE[TRACK] || REAL_USE.build}${TRACK === 'tool' && SKILLS.plugin_review ? ` Invoke ${sk('plugin_review')} on the installed build and report its findings count.` : ''} Save proof under ${RUN}/live/. Any failure is a high finding.` })
+VERIFY_LENSES.push(VERIFY.coverage, { key: 'real-use', roles: TRACK === 'tool' ? ['plugin_review'] : [], who: `the real-use verifier. ${REAL_USE[TRACK] || REAL_USE.build}${TRACK === 'tool' && mapped('plugin_review') ? ` Invoke ${sk('plugin_review')} on the installed build and report its findings count.` : ''} Save proof under ${RUN}/live/. Any failure is a high finding.` })
 // nothing lost and facts on every build (#111 deleted an owner date; F12 over-correction): headings, protected facts, constraints
 VERIFY_LENSES.push({ ...VERIFY.nothingLost, who: `${VERIFY.nothingLost.who} For a build the deliverables are: every changed page (before: ${RUN}/shots/before/*.outline.json or ${RUN}/backup/ from the base branch; after: the same pages shot from the batch branch into ${RUN}/shots/after/ with node ${TOOLS}/shoot.mjs), ${RUN}/spec.md, every PR body (save each with gh pr view --json body into ${RUN}/review/pr-bodies/) and every doc or copy file the diff changes. When no rendered page changed, report missing_headings 0 with cmd "no rendered page changed" and still run the protected and constraints checks on the spec, PR bodies and changed docs.` }, VERIFY.facts)
 // phase plans, PR bodies and decision text carry no agent-estimated dates (#84, #110, F21)
@@ -1458,7 +1472,7 @@ return {
   residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
   decision_cards: allCards,
   gaps: GAPS,
-  skills_recorded: SKILL_LOG.length,
+  skills_recorded: SKILL_LOG.length, roles: roleReport(),
   follow_through: follow.tasks,
   review_page: pkg && pkg.review_page,
   review_post: reviewPost,

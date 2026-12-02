@@ -17,26 +17,62 @@ It is built from a retrospective of 113 real gauntlet runs. The short version of
 
 ## Install
 
-Add the marketplace that contains this plugin, then install it:
-
 ```
-/plugin install gauntlet --marketplace <owner>/<repo>
-```
-
-Or, step by step:
-
-```
-/plugin marketplace add <path-or-repo-of-the-marketplace>
-/plugin install gauntlet@<marketplace-name>
+claude plugin marketplace add <owner>/<repo-of-this-plugin>
+claude plugin install gauntlet@<marketplace-name>
 ```
 
 Or load it for one session with `claude --plugin-dir <path-to>/gauntlet`.
+
+Then run `/gauntlet setup` (or just run `/gauntlet <ask>`: the first run does setup by itself). Setup finds the skills you
+already have, maps them to the gauntlet's roles, writes `~/.config/gauntlet/profile.md`, shows how many roles are
+covered, and asks once whether to install the recommended public skills for the rest. It never installs without a yes.
+A plugin installed mid-session loads after `/reload-plugins`.
+
+Every role works out of the box. A role with no skill runs the plugin's own short basic skill (`gauntlet:basic-<role>`)
+or a Claude Code built-in, with the same proof checks; optional roles are skipped until you map them. The report lists
+which roles ran a basic.
+
+### Skill registry
+
+`skills/gauntlet/registry.json` lists, per role, the public skill that fills it and its exact install commands. Plugins
+install with `claude plugin marketplace add <owner/repo>` then `claude plugin install <plugin>@<marketplace>`.
+
+| Role | Recommended public skill | Source | Without it |
+|---|---|---|---|
+| `intent` | `intent:intent` | [ghaida/intent](https://github.com/ghaida/intent) | `gauntlet:basic-intent` (basic) |
+| `intent_evaluate` | `intent:evaluate` | [ghaida/intent](https://github.com/ghaida/intent) | `gauntlet:basic-intent-evaluate` (basic) |
+| `inclusion` | `intent:include` | [ghaida/intent](https://github.com/ghaida/intent) | `gauntlet:basic-inclusion` (basic) |
+| `craft` | `impeccable` | [pbakaus/impeccable](https://github.com/pbakaus/impeccable) | `gauntlet:basic-craft` (basic) |
+| `polish` | `make-interfaces-feel-better` | [jakubkrehel/make-interfaces-feel-better](https://github.com/jakubkrehel/make-interfaces-feel-better) | `gauntlet:basic-polish` (basic) |
+| `measure` | none | - | `gauntlet:basic-measure` (basic) |
+| `copy` | `marketing-skills:copywriting` | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | `gauntlet:basic-copy` (basic) |
+| `cro` | `marketing-skills:cro` | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | `gauntlet:basic-cro` (basic) |
+| `copy_edit` | `marketing-skills:copy-editing` | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | `gauntlet:basic-copy-edit` (basic) |
+| `email` | `marketing-skills:emails` | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | `gauntlet:basic-email` (basic) |
+| `voice` | none | - | `gauntlet:basic-voice` (basic) |
+| `humanize` | none | - | `gauntlet:basic-humanize` (basic) |
+| `diverge` | none | - | `gauntlet:basic-diverge` (basic) |
+| `dataviz` | none | - | `dataviz` (Claude Code built-in) |
+| `chart_post` (optional) | none | - | skipped (optional) |
+| `decisions` | none | - | `gauntlet:basic-decisions` (basic) |
+| `simplify` | none | - | `simplify` (Claude Code built-in) |
+| `review` | `pr-review-toolkit:review-pr` | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | `code-review` (Claude Code built-in) |
+| `plugin_review` (optional) | `plugin-dev:skill-development` | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | skipped (optional) |
+| `workflow_authoring` | none | - | `workflow-authoring` (Claude Code built-in) |
+| `design_system` (optional) | none | - | skipped (optional) |
+| `brand_voice` (optional) | none | - | skipped (optional) |
+| `market_research` (optional) | `marketing-skills:competitors` | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | skipped (optional) |
+
+`python3 skills/gauntlet/scripts/setup.py --self-test` checks the registry schema, that every source is a public GitHub
+repo, and the matching. `node skills/gauntlet/scripts/check-workflows.mjs` checks the templates, including the role
+fallbacks.
 
 ## Configure
 
 All personal and company specifics live outside the plugin:
 
-1. Copy `profile.example.md` to `~/.config/gauntlet/profile.md` (or set `GAUNTLET_PROFILE`).
+1. Run `/gauntlet setup`, or copy `profile.example.md` to `~/.config/gauntlet/profile.md` (or set `GAUNTLET_PROFILE`).
 2. Fill in the skill-role map, voice source, image models, review tools, deploy steps, delivery surfaces, bans, permissions, caps, people, the owner rubric, anti-exemplars and the calibration set.
 3. Optionally add `.claude/gauntlet.md` in a project to override keys for that project.
 
@@ -78,10 +114,13 @@ remain (tracked in issue #2):
 ```
 gauntlet/
   .claude-plugin/plugin.json
-  commands/gauntlet.md                  /gauntlet entry point and flags
+  commands/gauntlet.md                  /gauntlet entry point, flags and /gauntlet setup
+  hooks/hooks.json                      one-time SessionStart hint to run setup when there is no profile
   profile.example.md                    every profile key, neutral placeholders
+  skills/basic-<role>/SKILL.md          short built-in basics used when a role has no skill
   skills/gauntlet/
     SKILL.md                            router: config, S0 intake, track/size/risk, spine, gates, audit
+    registry.json                       public skills per role, with install commands and fallbacks
     references/
       ui-design.md  copy-email.md  feature-build.md  research-plan.md  dashboard-data.md  visual-art.md
       gates.md                          G0-G17, thresholds, judge lens prompts, calibration, schemas
@@ -111,6 +150,7 @@ gauntlet/
       constraints-check.py              every constraint met or changed with the owner's OK
       spot-sample.py                    random plus known-bad samples that never repeat (G17)
       gauntlet_profile.py               reads the profile's YAML block without third-party packages
+      setup.py                          maps installed skills to roles, writes the profile, plans and runs installs
       check-workflows.mjs               validate templates
       portability_scrub.py              personal/company terms in files and git history
 ```

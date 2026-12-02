@@ -98,15 +98,29 @@ const DATES = `python3 ${TOOLS}/text-audit.py dates --facts ${RUN}/facts.json`
 // metrics posted to chat go out as a chart through the chart_post role (R6.7); detected from the intake surfaces or args.postMetrics
 const CHAT_SURFACE = /\b(slack|chat|channel|thread|dm|canvas|#[a-z0-9-]+)\b/i
 const postsMetrics = it => A.postMetrics === true || ((it && it.surfaces) || []).some(s => CHAT_SURFACE.test(String(s)))
-const CHART_ROLE = () => (SKILLS.chart_post ? 'chart_post' : 'dataviz')
+const CHART_ROLE = () => (mapped('chart_post') ? 'chart_post' : 'dataviz')
 
-// Skill roles. Optional roles count only when the profile maps them (args.skills); core roles always count.
+// Skill roles. A role the profile maps (args.skills) runs that skill with its full proof check. An unmapped core role
+// falls back to a Claude Code built-in or to this plugin's basic skill (gauntlet:basic-<role>), with the same proof
+// check, so a new user with no profile and no extra skills never blocks on a missing skill. An unmapped optional role is
+// skipped. Every role the run asked for, and where its skill came from, is returned as `roles` for the report.
 const OPTIONAL_ROLES = ['brand_voice', 'design_system', 'chart_post', 'market_research', 'plugin_review']
-const need = (...roles) => roles.filter(r => !OPTIONAL_ROLES.includes(r) || SKILLS[r])
-const sk = role => SKILLS[role]
-  ? `the "${SKILLS[role]}" skill`
-  : (OPTIONAL_ROLES.includes(role) ? `(no skill is mapped to the optional "${role}" role; skip it)`
-    : `the skill ${PROFILE} maps to the "${role}" role (if it maps none, use the closest installed skill and name it)`)
+const BASIC_ROLES = ['intent', 'intent_evaluate', 'inclusion', 'craft', 'polish', 'measure', 'copy', 'cro', 'copy_edit', 'email', 'voice', 'humanize', 'diverge', 'decisions']
+const FALLBACK = {
+  dataviz: 'dataviz', simplify: 'simplify', review: 'code-review', workflow_authoring: 'workflow-authoring',
+  ...Object.fromEntries(BASIC_ROLES.map(r => [r, `gauntlet:basic-${r.replace(/_/g, '-')}`])),
+}
+// a value still holding the example's "<placeholder>" counts as unmapped
+const mapped = role => typeof SKILLS[role] === 'string' && SKILLS[role].trim() !== '' && !SKILLS[role].trim().startsWith('<')
+const skillOf = role => mapped(role) ? SKILLS[role].trim() : (OPTIONAL_ROLES.includes(role) ? '' : (FALLBACK[role] || ''))
+const roleSource = role => mapped(role) ? 'profile'
+  : OPTIONAL_ROLES.includes(role) ? 'skipped' : !FALLBACK[role] ? 'unmapped' : BASIC_ROLES.includes(role) ? 'basic' : 'built-in'
+const ROLES_ASKED = new Set()
+const roleReport = () => [...ROLES_ASKED].sort().map(r => ({ role: r, skill: skillOf(r), source: roleSource(r) }))
+const need = (...roles) => { roles.forEach(r => ROLES_ASKED.add(r)); return roles.filter(r => skillOf(r) || !OPTIONAL_ROLES.includes(r)) }
+const sk = role => skillOf(role)
+  ? `the "${skillOf(role)}" skill${roleSource(role) === 'profile' ? '' : ` (the profile maps no skill to "${role}", so the ${roleSource(role)} fallback runs; record role "${role}" and skill "${skillOf(role)}")`}`
+  : `the closest installed skill for the "${role}" role (name it)`
 
 const RULES = `GAUNTLET HARD RULES (every step):
 - Before working, read ${RUN}/ask.md (verbatim ask and follow-ups), ${RUN}/constraints.json, ${RUN}/rules.md and, when present, ${RUN}/brief.md and ${RUN}/answers.json. The owner's words and answers win over everything else.
@@ -239,7 +253,7 @@ const PROOF = {
 }
 function skillMiss(list, roles, register) {
   return roles.filter(role => {
-    const hits = (list || []).filter(e => e && (e.role === role || (SKILLS[role] && e.skill === SKILLS[role])))
+    const hits = (list || []).filter(e => e && (e.role === role || (skillOf(role) && e.skill === skillOf(role))))
     const chk = PROOF[role] || PROOF.default
     return !hits.some(e => chk(e) && (role !== 'voice' || !register || (e.samples || []).some(s => s.register === register)))
   })
@@ -891,7 +905,7 @@ async function feedbackRound(it, cfg) {
     diff_page: `${last.RD}/diff.html`, diff_pages: diffs, ship: ships.length ? ships : undefined,
     rounds: { feedback: passes.reduce((n, r) => n + r.gate.rounds, 0) }, scores_by_round: passes.flatMap(r => r.gate.history), counts: { feedback: passes.map(r => r.gate.counts) },
     residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
-    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, follow_through: follow.tasks,
+    decision_cards: cards.cards, owner_pick: OWNER_PICK, gaps: GAPS, skills_recorded: SKILL_LOG.length, roles: roleReport(), follow_through: follow.tasks,
     review_page: pkg && pkg.review_page, must_open: [...((pkg && pkg.final_pngs) || []), ...ships.flatMap(sh => (sh.coverage && sh.coverage.pngs) || [])], audit, runDir: RUN, orchestrator_next: orchestratorNext(pkg),
     next: status === 'BLOCKED' ? `Send the per-note diff with the residuals and decision cards; do not present the round as done.${pending.length ? ` ${pending.length} note(s) not applied yet.` : ''}`
       : (nextAfter || `Send the owner ${diffs.join(', ')} (one before/after per note) with the updated deliverable.`),
@@ -966,7 +980,7 @@ const RESEARCH = [
   { key: 'culture', roles: [], task: `Culture check: how this audience is addressed in the team's own threads and live messages, which terms are banned for them (profile brand.culture_terms, brand.vocabulary.never and bans.copy_terms; python3 ${TOOLS}/text-audit.py lint --profile ${PROFILE} --audience "<audience>" --list-terms prints them), and what excites them. Write ${RUN}/ground-truth/culture.md with quotes and sources.` },
   { key: 'voice', roles: BRAND ? ['voice', 'brand_voice'] : ['voice'], task: `Voice from real samples: invoke ${sk('voice')} with the voice key ${VOICE.key ? `"${VOICE.key}"` : `named in ${PROFILE}`} and at most ${Number(VOICE.samples_max) || 3} REAL samples in the "${REG}" register (${REG === 'owner_posts' ? "the owner's own posts" : "live brand messages to this audience, never the owner's chat voice"}).${(VOICE.must_run || []).length ? ` Run these voice steps and list them in steps_run: ${VOICE.must_run.join(', ')}.` : ''}${BRAND ? ` Then invoke ${sk('brand_voice')} for the brand's voice rules.` : ''} Write ${RUN}/ground-truth/voice.md: the voice rules, sample sources and register, and AI-tell baselines. A run that read no samples does not count.` },
   { key: 'surfaces', roles: [], task: `Surface inventory (G8): every place this copy renders or is sent: each email in the flow and its siblings (reminder, follow-up, failure and empty states), each page and its variants, previews and subject lines, posts, canvases and PR images. Merge each into ${RUN}/scope.json as an item {id, item, source_quote, surface, status: "open"} with its source; a sibling nobody mentioned but that shares the template or the trigger counts. Write ${RUN}/ground-truth/surfaces.md.` },
-  ...(RENDERED ? [{ key: 'brand', roles: ['design_system'], task: `Brand sheet for the rendered ${KIND} (G3): tokens as hex values, type scale, button and card styles from the live brand and today's template into ${RUN}/ground-truth/brand.md${SKILLS.design_system ? `, using ${sk('design_system')}` : ''}; the signature elements of today's version or the cloned template (header, logo lockup, button shape, colors, footer) into ${RUN}/ground-truth/signature.md. ${REFERENCE ? `The approved reference to copy exactly is ${REFERENCE}: list its elements (structure, styles, images, buttons) in ${RUN}/ground-truth/reference.md.` : ''} ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : `List the profile's text anti-exemplars in ${RUN}/exemplars/anti.txt; never draw stand-ins.`}` }] : []),
+  ...(RENDERED ? [{ key: 'brand', roles: ['design_system'], task: `Brand sheet for the rendered ${KIND} (G3): tokens as hex values, type scale, button and card styles from the live brand and today's template into ${RUN}/ground-truth/brand.md${mapped('design_system') ? `, using ${sk('design_system')}` : ''}; the signature elements of today's version or the cloned template (header, logo lockup, button shape, colors, footer) into ${RUN}/ground-truth/signature.md. ${REFERENCE ? `The approved reference to copy exactly is ${REFERENCE}: list its elements (structure, styles, images, buttons) in ${RUN}/ground-truth/reference.md.` : ''} ${ANTI.length ? `Copy these real anti-exemplar captures into ${RUN}/exemplars/anti/ unchanged: ${JSON.stringify(ANTI)}.` : `List the profile's text anti-exemplars in ${RUN}/exemplars/anti.txt; never draw stand-ins.`}` }] : []),
   { key: 'template', roles: [], task: `Template and data: ${KIND === 'email' ? 'find and clone the existing email template (never invent a layout) into ' + RUN + '/drafts/template/; check whether it is transactional' : 'capture today\'s version'}; ${A.current ? `today's version is ${A.current}` : "find today's version"} and capture it with node ${TOOLS}/shoot.mjs at desktop and 390, light and dark, into ${RUN}/shots/before/; back it up with python3 ${TOOLS}/text-audit.py snapshot <files> --out ${RUN}/backup/ (no --facts: intake is over, so snapshot --facts is refused and only the pages intake backed up (${RUN}/facts.intake-manifest.json) count as owner dates; a date on a page intake did not back up goes in your summary as one the owner must confirm, never into ${RUN}/facts.json); pull the recipient's real data for personalization. Read-only on every live system.` },
 ]
 const research = await fan(RESEARCH.map(r => () => step(`${CTX}
@@ -1102,7 +1116,7 @@ return {
   decision_cards: allCards,
   owner_pick: OWNER_PICK,
   gaps: GAPS,
-  skills_recorded: SKILL_LOG.length,
+  skills_recorded: SKILL_LOG.length, roles: roleReport(),
   follow_through: follow.tasks,
   render: render && render.summary,
   previews: PREVIEWS,
