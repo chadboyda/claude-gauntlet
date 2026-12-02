@@ -1,6 +1,6 @@
 ---
 name: basic-decisions
-description: Gauntlet built-in basic for the "decisions" role. Turns open questions into a short decision pack: each decision with options, a recommendation and a default. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "decisions" role. Turns open questions into a short decision pack: each decision with options, a recommendation and a default. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

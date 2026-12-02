@@ -1,6 +1,6 @@
 ---
 name: basic-diverge
-description: Gauntlet built-in basic for the "diverge" role. Produces genuinely different directions instead of variations of one idea. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "diverge" role. Produces genuinely different directions instead of variations of one idea. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

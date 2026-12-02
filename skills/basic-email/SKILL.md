@@ -1,6 +1,6 @@
 ---
 name: basic-email
-description: Gauntlet built-in basic for the "email" role. Email copy: subject, preview text, body and call to action that read well in the inbox and on a phone. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "email" role. Email copy: subject, preview text, body and call to action that read well in the inbox and on a phone. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: basic-measure
-description: Gauntlet built-in basic for the "measure" role. Grid and type measurement: counts spacing and font sizes that are off the scale and brings them onto it. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "measure" role. Grid and type measurement: counts spacing and font sizes that are off the scale and brings them onto it. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

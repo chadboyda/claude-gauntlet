@@ -1,6 +1,6 @@
 ---
 name: basic-polish
-description: Gauntlet built-in basic for the "polish" role. Interaction and detail polish: states, transitions, alignment, empty and error details that make an interface feel finished. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "polish" role. Interaction and detail polish: states, transitions, alignment, empty and error details that make an interface feel finished. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: basic-intent-evaluate
-description: Gauntlet built-in basic for the "intent_evaluate" role. Checks a draft, screen or flow against its intent brief and lists every state or goal it misses. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "intent_evaluate" role. Checks a draft, screen or flow against its intent brief and lists every state or goal it misses. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

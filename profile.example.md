@@ -22,7 +22,7 @@ skills:                                # role -> installed skill name (invoked w
   cro: "<conversion skill>"
   copy_edit: "<copy editing skill>"
   email: "<email copy skill>"
-  voice: "<voice / writing-style skill>"
+  voice: "<voice / writing style skill>"
   humanize: "<skill that removes AI writing tells>"
   diverge: "<skill that produces many distinct directions>"
   dataviz: "<chart design skill>"

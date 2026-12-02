@@ -1,6 +1,6 @@
 ---
 name: basic-humanize
-description: Gauntlet built-in basic for the "humanize" role. Removes AI writing tells from text so it reads as written by a person. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "humanize" role. Removes AI writing tells from text so it reads as written by a person. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

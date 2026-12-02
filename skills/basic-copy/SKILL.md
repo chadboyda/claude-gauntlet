@@ -1,6 +1,6 @@
 ---
 name: basic-copy
-description: Gauntlet built-in basic for the "copy" role. Writes or rewrites product and marketing copy: clear, specific, in the reader's words, inside the word budget. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "copy" role. Writes or rewrites product and marketing copy: clear, specific, in the reader''s words, inside the word budget. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

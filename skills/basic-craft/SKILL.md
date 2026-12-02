@@ -1,6 +1,6 @@
 ---
 name: basic-craft
-description: Gauntlet built-in basic for the "craft" role. Design critique: hierarchy, spacing, type, color and consistency, scored 0-10 with the issues that cost points. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "craft" role. Design critique: hierarchy, spacing, type, color and consistency, scored 0-10 with the issues that cost points. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

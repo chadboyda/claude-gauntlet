@@ -1,6 +1,6 @@
 ---
 name: basic-voice
-description: Gauntlet built-in basic for the "voice" role. Matches copy to the owner's or brand's voice using real samples of their writing. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "voice" role. Matches copy to the owner''s or brand''s voice using real samples of their writing. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

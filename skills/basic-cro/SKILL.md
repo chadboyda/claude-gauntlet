@@ -1,6 +1,6 @@
 ---
 name: basic-cro
-description: Gauntlet built-in basic for the "cro" role. Conversion pass on copy and layout: one clear next step, friction removed, objections answered. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "cro" role. Conversion pass on copy and layout: one clear next step, friction removed, objections answered. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: basic-intent
-description: Gauntlet built-in basic for the "intent" role. Writes a short intent brief before any design, copy or build work: who it is for, the one job, what success looks like. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "intent" role. Writes a short intent brief before any design, copy or build work: who it is for, the one job, what success looks like. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 

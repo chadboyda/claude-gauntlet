@@ -14,8 +14,9 @@ Usage:
   setup.py --self-test                 built-in checks (matching, registry schema, no private sources)
 
 Paths: the profile is ${GAUNTLET_PROFILE:-~/.config/gauntlet/profile.md}; state is ${GAUNTLET_STATE:-~/.config/gauntlet/state.json}.
-Installed skills are read from ~/.claude/skills, the project's .claude/skills, ~/.claude/plugins/installed_plugins.json
-(skills and commands of each enabled plugin) and the Claude Code built-ins the registry names.
+Installed skills are read from ~/.claude/skills, ~/.claude/plugins/installed_plugins.json (skills and commands of each
+enabled, user-scoped plugin) and the Claude Code built-ins the registry names. The profile is shared by every project, so
+project-only skills and project-scoped plugins are never written into it (map those in the project's .claude/gauntlet.md).
 """
 import json
 import os
@@ -111,21 +112,30 @@ def scan(project=None, registry=None):
     if project:
         found.update(_skills_in(Path(project) / ".claude/skills"))
     disabled = set()
-    try:
-        settings = json.loads((claude / "settings.json").read_text(encoding="utf-8"))
-        disabled = {k for k, v in (settings.get("enabledPlugins") or {}).items() if v is False}
-    except Exception:  # noqa: BLE001
-        pass
+    enabled = {}
+    for f in [claude / "settings.json"] + ([Path(project) / ".claude/settings.json", Path(project) / ".claude/settings.local.json"] if project else []):
+        try:
+            enabled.update(json.loads(Path(f).read_text(encoding="utf-8")).get("enabledPlugins") or {})
+        except Exception:  # noqa: BLE001
+            pass
+    disabled = {k for k, v in enabled.items() if v is False}
     try:
         inst = json.loads((claude / "plugins/installed_plugins.json").read_text(encoding="utf-8"))
         plugins = inst.get("plugins", inst) if isinstance(inst, dict) else {}
     except Exception:  # noqa: BLE001
         plugins = {}
+    here = Path(project).resolve() if project else None
     for key, entries in plugins.items():
         if key in disabled or not isinstance(entries, list):
             continue
         plugin = key.split("@")[0]
         for e in entries:
+            # a project- or local-scoped install counts only inside its own project; user-scoped installs count everywhere
+            scope = (e or {}).get("scope") or "user"
+            if scope != "user":
+                pp = (e or {}).get("projectPath")
+                if not here or not pp or not (here == Path(pp).resolve() or Path(pp).resolve() in here.parents):
+                    continue
             root = Path(str((e or {}).get("installPath") or ""))
             if not root.is_dir():
                 continue
@@ -278,8 +288,10 @@ def write_profile(mapping):
 
 
 def current(project=None):
+    """The global profile is shared by every project, so it is matched against user-wide skills only: a skill that
+    exists only in one project's .claude/skills or a project-scoped plugin is never written into it."""
     reg = load_registry()
-    installed = scan(project, reg)
+    installed = scan(None, reg)
     prof = gauntlet_profile.load(profile_path())
     mapping = match(installed, (prof.get("skills") if isinstance(prof.get("skills"), dict) else {}), reg)
     steps = plan(mapping, reg)
@@ -290,7 +302,7 @@ def current(project=None):
 
 def install(only=None):
     _, mapping, steps, _ = current(os.getcwd())
-    wanted = [s for s in steps if not only or s["key"] in only or s["skill"] in only]
+    wanted = [s for s in steps if only is None or s["key"] in only or s["skill"] in only]
     results = []
     for s in wanted:
         ok = True
@@ -351,8 +363,12 @@ def main(argv):
             print("refused: install runs only after the user said yes (pass --yes)")
             return 2
         only = None
-        if "--only" in rest and rest.index("--only") + 1 < len(rest):
-            only = {x.strip() for x in rest[rest.index("--only") + 1].split(",") if x.strip()}
+        if "--only" in rest:
+            i = rest.index("--only")
+            only = {x.strip() for x in (rest[i + 1] if i + 1 < len(rest) else "").split(",") if x.strip()}
+            if not only:
+                print("refused: --only needs at least one plugin or skill name")
+                return 2
         res = install(only)
         print(json.dumps(res, indent=2))
         print("Installed. New plugins and skills load after /reload-plugins (or /reload-skills for skill folders); then run /gauntlet setup again to map them.")
@@ -531,6 +547,26 @@ def self_test():
         write_state(choice="skip")
         check("the install choice is recorded", read_state().get("choice") == "skip")
         check("install refuses without --yes", main(["setup.py", "install"]) == 2)
+        check("install refuses an empty --only", main(["setup.py", "install", "--yes", "--only", ""]) == 2 and main(["setup.py", "install", "--yes", "--only"]) == 2)
+        # a project-scoped plugin counts only inside its project, and project skills never reach the shared profile
+        proj = Path(t) / "proj"
+        (proj / ".claude/skills/proj-voice").mkdir(parents=True)
+        (proj / ".claude/skills/proj-voice/SKILL.md").write_text("---\nname: proj-voice\ndescription: voice for this project\n---\n")
+        d = root / "plugins/cache/x/impeccable/1/skills/impeccable"
+        d.mkdir(parents=True)
+        (d / "SKILL.md").write_text("---\nname: impeccable\ndescription: critique\n---\n")
+        inst = json.loads((root / "plugins/installed_plugins.json").read_text())
+        inst["plugins"]["impeccable@impeccable"] = [{"scope": "project", "projectPath": str(proj), "installPath": str(root / "plugins/cache/x/impeccable/1")}]
+        (root / "plugins/installed_plugins.json").write_text(json.dumps(inst))
+        check("a project-scoped plugin counts inside its project", "impeccable:impeccable" in scan(str(proj), reg))
+        check("a project-scoped plugin does not count elsewhere", "impeccable:impeccable" not in scan(str(Path(t) / "other"), reg) and "impeccable:impeccable" not in scan(None, reg))
+        cwd = os.getcwd()
+        os.chdir(proj)
+        try:
+            _, m2, _, _ = current(str(proj))
+        finally:
+            os.chdir(cwd)
+        check("project-only skills never map into the shared profile", m2["voice"]["skill"] != "proj-voice" and m2["craft"]["skill"] != "impeccable:impeccable")
     print("setup self-test: ok" if not bad else f"setup self-test: {bad} failure(s)")
     return 1 if bad else 0
 

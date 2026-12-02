@@ -486,7 +486,7 @@ def _self_test_shape():
     prose = ("Recommendation: keep option A. The owner sees the new line beside the old one at desktop and phone width, "
              "with judge scores by round, findings, skills with proof and the one decision left to make.")
     page = f"<!doctype html><html><body><p>{prose}</p><img src=\"shots/after.png\"></body></html>"
-    voice = {"role": "voice", "skill": "writing-style", "voice_key": "K", "samples": [{"source": "live site page /pricing", "register": "brand_page"}],
+    voice = {"role": "voice", "skill": "voice-skill", "voice_key": "K", "samples": [{"source": "live site page /pricing", "register": "brand_page"}],
              "changed": "rewrote the 404 line in the live site register, cut two filler words", "proof": "stylometry within range of three samples"}
     human = {"role": "humanize", "skill": "humanizer", "changed": "removed one AI tell from the final 404 line and the review page",
              "proof": "flagged 'to find your way' as filler and cut it from the final line"}

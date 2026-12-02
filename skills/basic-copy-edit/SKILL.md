@@ -1,6 +1,6 @@
 ---
 name: basic-copy-edit
-description: Gauntlet built-in basic for the "copy_edit" role. Line edit: grammar, consistency, clarity and tone, without changing meaning or owner-set facts. Used by the gauntlet when no other skill is mapped to this role.
+description: 'Gauntlet built-in basic for the "copy_edit" role. Line edit: grammar, consistency, clarity and tone, without changing meaning or owner-set facts. Used by the gauntlet when no other skill is mapped to this role.'
 user-invocable: false
 ---
 
