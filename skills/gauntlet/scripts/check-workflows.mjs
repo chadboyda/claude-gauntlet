@@ -139,20 +139,24 @@ if (coreNames.length > 1) {
 // 8. --help never crashes: a traceback or an uncaught Node error is a bug a reader hits first
 {
   const crashed = []
+  // a usage exit (non-zero status with output) is fine; a timeout, a signal or a process that never started is not
   const run = (cmd, argv) => {
-    try { return execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 }) }
-    catch (e) { return `${e.stdout || ''}${e.stderr || ''}` }
+    try { return { out: execFileSync(cmd, argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000 }), failed: '' } }
+    catch (e) {
+      const failed = e.code === 'ETIMEDOUT' ? 'timed out' : e.signal ? `killed by ${e.signal}` : typeof e.status !== 'number' ? `did not start (${e.code || e.message})` : ''
+      return { out: `${e.stdout || ''}${e.stderr || ''}`, failed }
+    }
   }
-  const crash = out => /Traceback \(most recent call last\)|\n\s+at .+:\d+:\d+\)?\n|^\w*Error: /m.test(out)
+  const crash = r => r.failed || (/Traceback \(most recent call last\)|\n\s+at .+:\d+:\d+\)?\n|^\w*Error: /m.test(r.out) ? 'traceback' : '')
   const scripts = readdirSync(here).filter(f => /\.(py|mjs)$/.test(f) && f !== 'check-workflows.mjs').sort()
   for (const s of scripts) {
-    const out = run(s.endsWith('.py') ? 'python3' : process.execPath, [join(here, s), '--help'])
-    if (crash(out)) crashed.push(`${s} --help`)
+    const why = crash(run(s.endsWith('.py') ? 'python3' : process.execPath, [join(here, s), '--help']))
+    if (why) crashed.push(`${s} --help (${why})`)
   }
   const ta = readFileSync(join(here, 'text-audit.py'), 'utf8')
   for (const sub of new Set([...ta.matchAll(/^  text-audit\.py ([a-z][a-z-]+)/gm)].map(m => m[1]))) {
-    const out = run('python3', [join(here, 'text-audit.py'), sub, '--help'])
-    if (crash(out)) crashed.push(`text-audit.py ${sub} --help`)
+    const why = crash(run('python3', [join(here, 'text-audit.py'), sub, '--help']))
+    if (why) crashed.push(`text-audit.py ${sub} --help (${why})`)
   }
   if (crashed.length) { failed++; console.log(`FAIL --help crashes:\n  - ${crashed.join('\n  - ')}`) }
   else console.log(`ok   --help answers cleanly in ${scripts.length} scripts and every text-audit.py subcommand`)

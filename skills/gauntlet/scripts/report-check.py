@@ -146,7 +146,7 @@ def orchestration_problems(run):
         if reason not in INLINE_REASONS:
             out.append(f"inline run with reason {reason!r}: /gauntlet is the opt-in to workflows, so only "
                        f"{sorted(INLINE_REASONS)} allow inline (size s, a small ask, speed or cost never do)")
-        if _words(o.get("evidence")) < 3:
+        if not str(o.get("evidence") or "").strip():
             out.append("inline run with no evidence: save the ToolSearch result or the Workflow error verbatim as evidence")
     else:
         out.append(f"orchestration.json mode is {mode or 'missing'!r}; it must be \"workflow\" or \"inline\"")
@@ -208,8 +208,8 @@ def copy_skill_problems(run, tracks):
 def review_page_problems(run, result, must):
     """Gap 3: every run that reaches a preview delivers review/index.html, BLOCKED ones included."""
     status = str(result.get("status") or "").strip().upper() if isinstance(result, dict) else ""
-    if status in PRE_PREVIEW:
-        return []
+    if status in PRE_PREVIEW and not must:
+        return []   # stopped before anything was shown; a pick sheet or directions with images still owes the page
     drafted = any((run / d).is_dir() and any((run / d).iterdir()) for d in ("drafts", "designs", "build"))
     reached = status in {"PASS", "PASS_WITH_RESIDUALS", "HELD"} or bool(must) or drafted \
         or bool(isinstance(result, dict) and (result.get("final") or result.get("review")))
@@ -533,6 +533,9 @@ def _self_test_shape():
         ("BLOCKED run with shots but no review page (the smoke run)", make(wf, [voice, human], index=None), False, "review page"),
         ("review page pointing at a missing image", make(wf, [voice, human], index=page.replace("after.png", "gone.png")), False, "does not exist"),
         ("NEEDS_OWNER owes no review page", make(wf, [voice, human], status="NEEDS_OWNER", index=None, shots=False), True, ""),
+        ("AWAITING_PICK with a sheet to look at owes the page", make(wf, [voice, human], status="AWAITING_PICK", index=None), False, "review page"),
+        ("inline with a short verbatim error", make({"mode": "inline", "reason": "workflow_start_failed", "evidence": "Service unavailable",
+                                                     "tracks": ["copy"]}, [voice, human]), True, ""),
     ]
     r = make(None, [])
     (r / "ask.md").write_text("## ask | owner | 2026-12-02T13:37:00-06:00 | /gauntlet\n--track copy --size s rewrite the line\n")
