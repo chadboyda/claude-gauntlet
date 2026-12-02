@@ -46,6 +46,7 @@ const GATE_KIND = 'design'
 // feedback [{note, aspect?}] (verbatim owner notes on the delivered result: runs the feedback round instead of a fresh run),
 // postMetrics (true when metrics will be posted to chat; also detected from the intake surfaces: requires the chart_post role),
 // phoneScreensMax (profile readability.phone_screens_max: the most phone screens a brief may budget without the owner's OK).
+// quiet (true for a smoke or test run, GAUNTLET_NO_OPEN or a headless session: milestone previews are neither sent nor opened).
 const A = (args && typeof args === 'object') ? args : {}
 const GOAL = A.goal || A.ask || ''
 if (!GOAL) throw new Error('gauntlet: args.goal is required (the verbatim ask)')
@@ -57,6 +58,8 @@ const SIZE = ['s', 'm', 'l'].includes(A.size) ? A.size : 'm'
 const RISK = A.risk === 'strict' ? 'strict' : 'normal'
 const STOP_AT = A.stopAt || DEFAULT_STOP
 const NO_SHIP = A.noShip === true
+// quiet: a smoke or test run, GAUNTLET_NO_OPEN, or a headless session. Previews are written to files only (never opened or sent)
+const QUIET = A.quiet === true
 const TARGETS = Array.isArray(A.targets) ? A.targets : (A.targets ? [String(A.targets)] : [])
 const EXEMPLARS = Array.isArray(A.exemplars) ? A.exemplars : []
 const SKILLS = (A.skills && typeof A.skills === 'object') ? A.skills : {}
@@ -115,6 +118,7 @@ const RULES = `GAUNTLET HARD RULES (every step):
 - ${RUN}/ask.md is append-only. The verbatim ask comes first; every later block starts with a header line "## <kind> | <who> | <ISO time with offset> | <link>" (who: owner, stakeholder (<name>) or orchestrator). When you put a cut or change to the owner, append a block "## proposal | orchestrator | <ISO time now, with offset> | <item id>" saying what is proposed, and set the item's proposed_at to that same time (a decision card in ${RUN}/cards.json with its created_at and items does the same). An owner OK (ok_quote, owner_ok) is quoted word for word from an owner block written after that proposal (or an owner answer in ${RUN}/answers.json given after it); owner_quote.py reads the proposal itself, so a proposed_at with no proposal block, one before ${STARTED} or an owner line above the proposal never passes. An OK to share is always the owner's yes to the card "Share <url> with <audience>?" (G14); an owner chat message is the reason to put that card, never the OK. The original ask, readings and stakeholder lines are never an OK.
 - Change only what the brief's touch-list allows. Keep protected content (anything approved or praised). Back up before a redo with python3 ${TOOLS}/text-audit.py snapshot <files> --out <dir> (add --base <base branch> for files in a git repo), without --facts: after intake, snapshot --facts is refused, and only the backups intake recorded in ${RUN}/facts.intake-manifest.json count as the owner's page. Never add a date to ${RUN}/facts.json yourself, and never touch, recreate or delete ${STARTED}: a date the run wrote is never an owner fact (text-audit.py counts a facts.json row only when it is in the intake baseline, it is set by a date card (card: the id of a "Use <date> for <what>?" card in ${RUN}/cards.json the owner answered yes to, quote: that yes; free-text owner lines never set a date after intake), a set_by measured row records its query and an evidence data file under ${RUN}/data/ or ${RUN}/evidence/ holding it, written with its year, as a past date, or an intake backup holds the date).
 - Plain words; proof beside every number (compared to what, source, dates, n); no internal notes, version talk, ticket or code names in anything a person will read. Lint shipped text with: ${LINT}
+- Never open anything on the owner's screen: no open, xdg-open, osascript or start command, no new browser window or tab. Write the file and return its path; only the orchestrator opens the final review page, once, through python3 ${TOOLS}/open-review.py.
 - Generated images: save every image a model generates under ${RUN}/art/ and append one entry per image to ${PROVENANCE} ({path, model, provider, cost_usd, step}; provider-reported cost). Use only the profile's image models; never a banned model (${BANNED_MODELS.join(', ')}).
 - Compliance, legal or disclosure findings get the least intrusive compliant design (for example a disclosure one click away where the rules allow it), never a wall of inline text; a visual judge checks the render.
 - Hygiene: all output under ${RUN}; unique temp paths (mktemp); slow commands in the background, then wait in the foreground (timeout 600s or less); never end your turn while a job you started runs; at most ${BROWSER_CAP} headless browsers machine-wide (count before you launch one; close yours when done); at most ${SUITES_PER_REPO} test suite per repo and ${SUITES_TOTAL} test or Docker suites machine-wide (check running test processes and containers before you start one, and wait for a slot). No repo, prod or third-party writes unless this step says so. No paid call unless this step says its cost was approved. Deterministic helpers live in ${TOOLS}.`
@@ -782,8 +786,14 @@ ${JSON.stringify(a.problems)}`, { label: 'audit:repair', phase: 'Audit' })
 const PREVIEWS = []
 async function milestonePreview(milestone, pieces, stillChecking) {
   const slug = milestone.toLowerCase().replace(/\W+/g, '-')
+  if (QUIET) {
+    // a quiet run (smoke, test, headless) never sends or opens a preview: the pieces are listed for the report
+    PREVIEWS.push({ milestone, sent: false, where: `${RUN}/previews/${slug}.html`, reason: 'quiet run: previews are not sent or opened', pieces })
+    log(`preview ${milestone}: not sent (quiet run)`)
+    return { sent: false, reason: 'quiet run' }
+  }
   const r = await agent(`${CTX}
-MILESTONE PREVIEW (${milestone}). Send the OWNER ONLY a short preview whose first line is "PREVIEW: ${milestone}", on the owner channel or delivery surface ${PROFILE} names (for example the owner's self-DM), showing ONLY these pieces, each of which already passed its gate: ${JSON.stringify(pieces)}. Add one line on what is still being checked: ${stillChecking}. Never include ungated drafts, options, mocks or analysis; never send to stakeholders, threads or channels; no internal notes; images carry burned-in callouts. If the profile names no owner channel or does not allow it, write the preview to ${RUN}/previews/${slug}.html and set sent=false with the reason. Append {milestone, sent, where, sent_at (owner time zone), pieces} to ${RUN}/previews.json.`, { label: `preview:${slug}`, phase: 'Package', schema: PREVIEW, effort: 'low' })
+MILESTONE PREVIEW (${milestone}). Never open it in a browser or on the owner's screen (no open, xdg-open or osascript): a local-html delivery surface means write the file and return its path. Send the OWNER ONLY a short preview whose first line is "PREVIEW: ${milestone}", on the owner channel or delivery surface ${PROFILE} names (for example the owner's self-DM), showing ONLY these pieces, each of which already passed its gate: ${JSON.stringify(pieces)}. Add one line on what is still being checked: ${stillChecking}. Never include ungated drafts, options, mocks or analysis; never send to stakeholders, threads or channels; no internal notes; images carry burned-in callouts. If the profile names no owner channel or does not allow it, write the preview to ${RUN}/previews/${slug}.html and set sent=false with the reason. Append {milestone, sent, where, sent_at (owner time zone), pieces} to ${RUN}/previews.json.`, { label: `preview:${slug}`, phase: 'Package', schema: PREVIEW, effort: 'low' })
   PREVIEWS.push({ milestone, sent: !!(r && r.sent), where: r && r.where, reason: r ? (r.reason || '') : 'the preview step returned nothing' })
   log(`preview ${milestone}: ${r && r.sent ? `sent (${r.where})` : `not sent (${r ? r.reason || 'no reason' : 'no result'})`}`)
   return r

@@ -1,6 +1,6 @@
 ---
 description: Run the gauntlet on an ask: route, judge, gate, verify, deliver
-argument-hint: <ask> [--track ui|data|art|copy|comms|build|tool|app|pipeline|experiment|review|ops|plan] [--size s|m|l] [--stop-at mock|preview|merge|live] [--dry-run] [--no-ship] [--variants N] [--budget $] [--resume] | verify-live <url...> | coverage-audit | feedback | learn
+argument-hint: <ask> [--track ui|data|art|copy|comms|build|tool|app|pipeline|experiment|review|ops|plan] [--size s|m|l] [--stop-at mock|preview|merge|live] [--dry-run] [--no-ship] [--quiet|--smoke|--test] [--variants N] [--budget $] [--resume] | verify-live <url...> | coverage-audit | feedback | learn
 ---
 
 Run the gauntlet on the request below.
@@ -19,6 +19,7 @@ Invoke the `gauntlet` skill (from this plugin) with the Skill tool before doing 
   - `--size s|m|l`: force the size tier. Without it, detect it.
   - `--stop-at mock|preview|merge|live`: force the stop point. Without it, use the defaults (live for builds, preview for design, copy and plans; strict risk stops at preview before merge).
   - `--no-ship`: never merge, deploy, send or post; stop at merge-ready or preview.
+  - `--quiet` (also `--smoke`, `--test`): a smoke or test run. Nothing opens on the owner's screen and no preview is sent; pass `quiet: true` in the Workflow args and record `"quiet": true` in `orchestration.json`. The run is also quiet when `GAUNTLET_NO_OPEN` is set or the session is headless (`claude -p` or the SDK: `CLAUDE_CODE_ENTRYPOINT` starts with `sdk`); check with `echo "$GAUNTLET_NO_OPEN $CLAUDE_CODE_ENTRYPOINT"` at intake.
   - `--dry-run`: print the plan only (skill section 5). Start no agents and write no files.
   - `--variants N`: number of options in Diverge (12 is the art default). Pass it as `variants` in the Workflow args.
   - `--budget $`: spend cap for paid steps. Pass it as `budgetUsd` in the Workflow args. Paid steps inside the cap run after their measured cost is logged; anything over it (or any paid step without a cap) stops with `AWAITING_COST_OK` until the owner OKs the stated cost.
@@ -40,6 +41,8 @@ Invoke the `gauntlet` skill (from this plugin) with the Skill tool before doing 
    - spot-check any batch output with `spot-sample.py`;
    - treat any entry left in `gaps` as `BLOCKED` (the template's audit already re-ran the steps whose skill proof failed; what remains needs a fix and a resume).
 8. Publishing (G14): after publishing any page, read it back (for a claude.ai Artifact: the read action, with `paths` for its files, into `<run>/review/readback/`), run `node ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/publish-check.mjs diff --before <run>/review/index.html --after <read-back page> --out <run>/review/readback-diff.json`, record `{url, readback, diff_report, audience: "owner", published_at}` in `<run>/review/published.json`, and share the link only after `report-check.py <run> --require-publish` exits 0. Before sharing or posting to anyone else, run `report-check.py <run> --may-share <audience> --url <the owner copy's url> --ok-quote "<owner's words>" --text <the text going out>`: the OK is a yes to the card "Share <url> with <audience>?" (cards.json `{id, question, url, created_at}`; the answer in answers.json is a yes and nothing else, such as "Yes" or "Yes please"), given after that copy's `published_at` with no owner word after it other than another plain yes; an owner chat message is the reason to put the card, never the OK. Record `copy` on a stakeholder entry whose url differs from the owner copy's. Any image converted to another format gets `publish-check.mjs diff --before <original> --after <converted>` first.
+
+8b. Opening the review page: never run `open`, `xdg-open` or `osascript` yourself, and never tell an agent to. The only opener is `python3 ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/open-review.py <run> --profile <profile>`, run once after `report-check.py` exits 0. It opens nothing for a quiet run (smoke, test, `GAUNTLET_NO_OPEN`, headless) and nothing a second time; then give the absolute path instead.
 
 ## 4. Report
 

@@ -16,6 +16,8 @@
 //  7. F33: `snapshot ... --facts` appears only inside intake() (after intake it is refused, and only the intake
 //     manifest counts as the owner's page); intake returns and the facts check re-checks the intake manifest
 //     fingerprint and the run start (--expect-manifest-rows, --expect-manifest-sha, --expect-started).
+//  9. The core RULES forbid opening anything on the owner's screen, milestonePreview has a quiet-run branch,
+//     and no prompt line asks an agent to run open -a, xdg-open or osascript (only open-review.py opens, once).
 //  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
 //     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
@@ -121,6 +123,13 @@ for (const f of files) {
     if (!body.includes(`facts-guard \${RUN}/facts.json`) || !body.includes(flag)) errs.push(`the facts check does not pass ${flag} to facts-guard`)
   }
 
+  // 9. nothing opens on the owner's screen from a workflow agent: the core says so, and no prompt asks for it
+  if (!body.includes('Never open anything on the owner')) errs.push('core RULES lack the no-open rule')
+  if (!/if \(QUIET\) \{/.test(body)) errs.push('milestonePreview has no quiet-run branch')
+  for (const m of body.matchAll(/open -a|xdg-open |osascript/g)) {
+    const line = body.slice(body.lastIndexOf('\n', m.index) + 1, body.indexOf('\n', m.index))
+    if (!/Never open|never open|\(no open|no `open`/.test(line)) errs.push(`a prompt opens something on the owner's screen: ${line.trim().slice(0, 100)}`)
+  }
   const b = src.indexOf(CORE_BEGIN), e = src.indexOf(CORE_END)
   if (b < 0 || e < 0) errs.push('core block markers missing')
   else cores[f] = src.slice(b, e + CORE_END.length)

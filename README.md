@@ -56,7 +56,7 @@ The gauntlet also reads the project's `CLAUDE.md` files and the memory directory
 
 Flags: `--track`, `--size s|m|l`, `--stop-at mock|preview|merge|live`, `--dry-run`, `--no-ship`, `--variants N`, `--budget $`, `--resume`.
 
-`/gauntlet` is the opt-in to multi-agent workflows: the command copies the matching template into the run folder and runs it with the Workflow tool at every size, recording the choice in `orchestration.json`. It runs the same phases inline with subagents only when the Workflow tool is absent or fails to start, and an inline run still owes every skill role and the review page (`report-check.py` checks all three). Headless runs (`claude -p "/gauntlet ..."`) need `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, or the session stops the background workflow 10 minutes after its last turn.
+`/gauntlet` is the opt-in to multi-agent workflows: the command copies the matching template into the run folder and runs it with the Workflow tool at every size, recording the choice in `orchestration.json`. It runs the same phases inline with subagents only when the Workflow tool is absent or fails to start, and an inline run still owes every skill role and the review page (`report-check.py` checks all three). Smoke and test runs (`--quiet`, `--smoke`, `--test`, `GAUNTLET_NO_OPEN`, or any headless session) never open a page or send a preview. Headless runs (`claude -p "/gauntlet ..."`) need `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, or the session stops the background workflow 10 minutes after its last turn.
 
 ## Known residuals
 
@@ -106,6 +106,7 @@ gauntlet/
       parity-check.py                   element-level parity with an approved reference; duplicate heroes
       publish-check.mjs                 share compliance; visual diff after a conversion or a publish read-back
       report-check.py                   the orchestrator's report gate: every PNG opened, read-back passed
+      open-review.py                    opens the review page once for a real owner run; never for smoke, test or headless runs
       coverage.py                       G8 coverage table from scope.json and not-done lists
       constraints-check.py              every constraint met or changed with the owner's OK
       spot-sample.py                    random plus known-bad samples that never repeat (G17)

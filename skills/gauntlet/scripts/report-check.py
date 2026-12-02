@@ -160,8 +160,8 @@ def tracks_of(orch, result, run=None):
     out = {str(x).strip().lower() for x in raw if str(x).strip()}
     ask = run / "ask.md" if run else None
     if not out and ask and ask.exists():
-        first = re.split(r"\n## ", ask.read_text(encoding="utf-8", errors="replace"), maxsplit=2)
-        for m in re.finditer(r"--track[ =]([A-Za-z,]+)", "\n".join(first[:2])):
+        first = re.split(r"\n## ", ask.read_text(encoding="utf-8", errors="replace"), maxsplit=1)[0]
+        for m in re.finditer(r"--track[ =]([A-Za-z,]+)", first):
             out |= {x.lower() for x in m.group(1).split(",") if x}
     return out
 
