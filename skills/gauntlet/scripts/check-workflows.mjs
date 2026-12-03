@@ -21,6 +21,8 @@
 // 10. Skill-role fallbacks (new user, no profile): an unmapped core role resolves to a Claude Code built-in or to a
 //     plugin basic skill that exists in this plugin, an unmapped optional role is skipped (never blocks), a mapped role
 //     keeps its own skill, and a "<placeholder>" value counts as unmapped.
+// 11. Build self-test under a mock runtime: an owner answer keeps the resume cache for every step before its stage,
+//     fixable spec findings never end the run at spec, and an owner finding always gets a decision card.
 //  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
 //     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
@@ -202,6 +204,105 @@ if (coreNames.length > 1) {
   }
   if (bad.length) { failed++; console.log(`FAIL skill-role fallbacks:\n  - ${bad.join('\n  - ')}`) }
   else console.log(`ok   skill-role fallbacks resolve in ${files.length} templates (basics exist, optional roles skip, mapped roles kept)`)
+}
+// 11. Self-test of the build template under a mock Workflow runtime (agents return schema stubs; no model calls):
+//   a. resume: an owner answer reaches only the steps from its card's stage on. With one answer added, every agent call
+//      before that stage has the same label and prompt as the run without it, so a resume replays them from cache;
+//      an answer with no stage still applies at intake (the old behavior).
+//   b. spec findings the run can fix (no fixer said needs_owner) never end the run at spec: the loop keeps fixing for at
+//      least 3 rounds, then carries what is left into the build as spec checks.
+//   c. a spec finding that needs the owner ends the run BLOCKED at spec with at least one decision card stamped
+//      stage "spec", even when the card writer returns no cards.
+if (files.includes('build-gauntlet.js')) {
+  const bad = []
+  const src = readFileSync(join(dir, 'build-gauntlet.js'), 'utf8')
+  const body = src.replace(/^export const meta =/, 'const meta =')
+  const val = sc => {
+    if (!sc) return null
+    if (sc.enum) return sc.enum[0]
+    if (sc.type === 'object') return Object.fromEntries((sc.required || []).map(k => [k, val(sc.properties[k])]))
+    return { array: [], string: 'x', number: 0, boolean: false }[sc.type] ?? null
+  }
+  const ids = p => [...String(p.split('\nFindings:\n')[1] || '').matchAll(/"id":"([^"]+)"/g)].map(m => m[1])
+  // run the template until stop(label) is true (the stopping call and every later one throw); returns calls and result
+  async function run(args, { stop = () => false, respond = () => undefined } = {}) {
+    const calls = [], logs = []
+    let halted = false
+    const agent = async (prompt, opts = {}) => {
+      const label = opts.label || ''
+      if (halted || stop(label)) { halted = true; throw new Error('selftest: stop') }
+      calls.push({ label, key: `${prompt}\n${JSON.stringify(opts)}` })
+      const r = respond(label, prompt, opts)
+      return r !== undefined ? r : (opts.schema ? val(opts.schema) : 'ok')
+    }
+    const parallel = async thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(() => null)))
+    const pipeline = async (items, ...stages) => Promise.all(items.map(async (x, i) => { let v = x; for (const s of stages) { try { v = await s(v, x, i) } catch { return null } } return v }))
+    const budget = { total: null, spent: () => 0, remaining: () => Infinity }
+    const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'budget', 'workflow', `return (async () => {\n${body}\n})()`)
+    let result = null, error = null
+    try { result = await fn(args, agent, parallel, pipeline, () => {}, m => logs.push(m), budget, async () => null) } catch (e) { error = e }
+    return { calls, logs, result, error, halted }
+  }
+  const BASE = { goal: 'selftest goal', runDir: '/nonexistent/selftest-run', repos: [{ key: 'app', path: '/nonexistent/app', base: 'main' }], quiet: true }
+  const answer = stage => ({ card: 'CARD-1', answer: 'selftest answer text', at: '2026-01-01T00:00:00+00:00', ...(stage ? { stage } : {}) })
+  const isGate = name => l => l === `load:gate:${name}:r1` || l.startsWith(`gate:${name}:`)
+
+  // a. resume keeps the cache before the answer's stage
+  for (const [stage, stopAt] of [['spec', isGate('code')], ['stop', isGate('code')]]) {
+    const plain = await run(BASE, { stop: stopAt })
+    const withAns = await run({ ...BASE, answers: [answer(stage)] }, { stop: stopAt })
+    const at = withAns.calls.findIndex(c => c.label === `answers:${stage}`)
+    if (at < 0) { bad.push(`resume (${stage}): no answers:${stage} step ran`); continue }
+    const rest = [...withAns.calls.slice(0, at), ...withAns.calls.slice(at + 1)]
+    const same = rest.length === plain.calls.length && rest.every((c, i) => c.key === plain.calls[i].key)
+    if (!same) {
+      const k = rest.findIndex((c, i) => !plain.calls[i] || c.key !== plain.calls[i].key)
+      bad.push(`resume (${stage}): adding one answer changed call ${k + 1} (${rest[k] ? rest[k].label : 'missing'}), so a resume would not replay it from cache`)
+    }
+    if (withAns.calls.slice(0, at).some(c => c.key.includes('selftest answer text'))) bad.push(`resume (${stage}): the answer text reached a prompt before its stage`)
+    const before = new Set(withAns.calls.slice(0, at).map(c => c.label))
+    for (const l of ['intake:history+premise', 'truth:code', 'frame:intent', 'spec:draft']) if (!before.has(l)) bad.push(`resume (${stage}): ${l} does not come before the answers step`)
+  }
+  {
+    const plain = await run(BASE, { stop: isGate('spec') })
+    const old = await run({ ...BASE, answers: [answer('')] }, { stop: isGate('spec') })
+    if (!old.calls[0] || old.calls[0].key === plain.calls[0].key || !old.calls[0].key.includes('selftest answer text')) bad.push('resume: an answer with no stage is not applied at intake')
+  }
+
+  // b. fixable spec findings: a new medium finding every round, the fixer fixes each, nothing needs the owner
+  {
+    const r = await run(BASE, {
+      stop: l => l.startsWith('build:') || l === 'load:build',
+      respond: (label, prompt, opts) => {
+        const m = /^gate:spec:security:r(\d)/.exec(label)
+        if (m) return { ...val(opts.schema), findings: [{ id: `S${m[1]}`, severity: 'medium', where: 'spec.md', evidence: 'spec.md:1', problem: 'a spec defect the run can fix', fix: 'fix the text' }] }
+        if (/^fix:spec:/.test(label)) return { ...val(opts.schema), fixed: ids(prompt).map(id => ({ id, how: 'fixed', proof: 'spec.md:1' })) }
+      },
+    })
+    const rounds = new Set(r.calls.map(c => (/^gate:spec:security:r(\d)$/.exec(c.label) || [])[1]).filter(Boolean)).size
+    if (r.result && r.result.status === 'BLOCKED') bad.push(`spec loop: fixable findings ended the run BLOCKED at ${r.result.stage}`)
+    if (rounds < 3) bad.push(`spec loop: only ${rounds} gate round(s) ran on fixable findings (want 3 or more)`)
+    if (!r.halted) bad.push('spec loop: the run never reached the build after fixable spec findings')
+    if (!r.logs.some(m => /carried into the build as spec checks/.test(m))) bad.push('spec loop: open fixable findings were not carried into the build as spec checks')
+  }
+
+  // c. a finding that needs the owner: BLOCKED at spec with a card stamped stage spec, even from an empty card writer
+  {
+    const r = await run(BASE, {
+      stop: l => l.startsWith('build:') || l === 'load:build',
+      respond: (label, prompt, opts) => {
+        if (label === 'gate:spec:money-abuse:r1') return { ...val(opts.schema), findings: [{ id: 'M1', severity: 'high', where: 'spec.md', evidence: 'spec.md:2', problem: 'a pricing choice only the owner can make', fix: 'ask the owner' }] }
+        if (/^fix:spec:/.test(label)) return { ...val(opts.schema), needs_owner: ids(prompt).map(id => ({ id, why: 'a pricing choice', options: 'A keep price; B raise price' })) }
+        if (label.startsWith('decision-cards:')) return { ...val(opts.schema), cards: [], resolved: [], skills_invoked: [] }
+      },
+    })
+    const res = r.result || {}
+    if (res.status !== 'BLOCKED' || res.stage !== 'spec') bad.push(`owner finding: expected BLOCKED at spec, got ${res.status || (r.error ? `an error: ${r.error.message}` : 'no result')}`)
+    else if (!(res.decision_cards || []).length) bad.push('owner finding: BLOCKED at spec with zero decision cards')
+    else if (!res.decision_cards.every(c => c.stage === 'spec')) bad.push('owner finding: a decision card is not stamped stage "spec"')
+  }
+  if (bad.length) { failed++; console.log(`FAIL build self-test:\n  - ${bad.join('\n  - ')}`) }
+  else console.log('ok   build self-test: answers keep the resume cache before their stage; fixable spec findings never block; owner findings always get a card')
 }
 rmSync(tmp, { recursive: true, force: true })
 process.exit(failed ? 1 : 0)
