@@ -118,7 +118,7 @@ Do S0 steps 2-6 read-only and print the plan: restatement, reading chosen (or th
   "budgetUsd": null,
   "postMetrics": false,
   "watchMinutes": 30,
-  "answers": [{ "card": "<decision card id>", "answer": "<owner's words>", "at": "<ISO time the answer came in>" }],
+  "answers": [{ "card": "<decision card id>", "answer": "<owner's words>", "at": "<ISO time the answer came in>", "stage": "<the card's stage>" }],
   "phoneScreensMax": 8
 }
 ```
@@ -134,8 +134,9 @@ Template-specific args (repos, approved mock, angles, readers, pick) are documen
    - `STEER`: new owner or stakeholder input changes the work. It is already in `ask.md`; edit `workflow.js` if the steps change and re-invoke with `resumeFromRunId`.
    - `HELD` (build): waiting on a deploy slot, the freeze calendar, the owner's OK for an ops real run, or (strict risk class) the owner's OK on the annotated preview. The run already sent the owner a PREVIEW, built a "Ship it?" decision card and registered a tracked resume task. Re-invoke with `resumeFromRunId` and `ownerApproved: true` on the owner's OK, with `opsApproved: true` after a yes to the dry-run counts, or at `wait_until` for a slot. A strict hold never reports `PASS`.
    - `PASS` / `PASS_WITH_RESIDUALS`: run the self-audit (section 9), then deliver. `owner_pick` set means the proxy was not trusted: present it for the owner's approval, never as a pass.
-   - `BLOCKED`: deliver the residual list with evidence, the process `gaps` and the decision cards the run produced. A real high finding held open at the cap is a correct `BLOCKED`, not a broken gate.
-   - Owner answers to any decision card go back in as `answers` (with `resumeFromRunId` when the run should continue); the intake applies each answer everywhere it touches and records a gap if one is not applied.
+   - `BLOCKED`: deliver the residual list with evidence, the process `gaps` and the decision cards the run produced. A real high finding held open at the cap is a correct `BLOCKED`, not a broken gate. The build track stops at `spec` only when a spec finding of blocking severity needs the owner, and then always with a card; spec findings the run can fix are carried into the build as spec checks that the code gate verifies.
+   - Owner answers to any decision card go back in as `answers` (with `resumeFromRunId` when the run should continue). Copy each card's `stage` into its answer and keep earlier answers with theirs: the template applies an answer only at its stage (for example `spec`: just before the spec gate), so a resume replays every step before that stage from cache instead of re-running the whole run. An answer with no stage, or a stage the template does not know, applies at intake and the resume re-runs everything. The step that applies answers records a gap if one is not applied.
+   - Copy the current template into the run folder before a resume, so the run uses the fixed steps.
 
 **Steering mid-run**: append the new instruction to `ask.md`, edit `workflow.js` in the run folder, and re-invoke with `resumeFromRunId`; finished phases come back from the cache. Never message running workflow agents.
 

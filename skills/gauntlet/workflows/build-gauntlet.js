@@ -38,14 +38,18 @@ const DEFAULT_TRACK = 'build'
 const DEFAULT_STOP = 'live'
 const DEFAULT_CAP = 4
 const GATE_KIND = 'code'
+// stages where an owner answer is applied (the stage of the card it answers); any other stage applies at intake
+const ANSWER_STAGES = ['intake', 'spec', 'stop', 'feedback']
 
 // ---- gauntlet core v2 BEGIN (identical in every template; scripts/check-workflows.mjs enforces it) ----
-// Needs, declared above this block: DEFAULT_TRACK, DEFAULT_STOP, DEFAULT_CAP, GATE_KIND ('design' | 'code').
+// Needs, declared above this block: DEFAULT_TRACK, DEFAULT_STOP, DEFAULT_CAP, GATE_KIND ('design' | 'code'),
+// ANSWER_STAGES (the stages this template applies owner answers at; 'intake' always included).
 // Shared args: goal (verbatim ask, required), runDir (absolute run folder, required), profile, track, size (s|m|l),
 // risk (normal|strict), stopAt (mock|preview|merge|live), noShip, targets[], exemplars[], skills {role: skill},
 // toolsDir (plugin scripts dir), reading (owner-confirmed reading), maxRounds (<= 4), calibrate (default true),
-// audience (who reads the output; scopes culture terms in lint), answers [{card, answer}] (owner answers to earlier
-// decision cards), budgetUsd (spend cap for paid steps), costOk (true or [step labels]: the owner OK'd the stated
+// audience (who reads the output; scopes culture terms in lint), answers [{card, answer, at, stage}] (owner answers to
+// earlier decision cards; stage is the card's stage, so each answer reaches only the steps from that stage on and a
+// resume replays every step before it from cache; no stage, or one this template does not know, applies at intake), budgetUsd (spend cap for paid steps), costOk (true or [step labels]: the owner OK'd the stated
 // cost; kept out of every prompt so resume keeps the cache), voice {key, samples_max, must_run[]},
 // calibration {accepted:[{label, path}], rejected:[{label, path}]}, concurrency {headless_browsers, workflows,
 // test_suites_per_repo, test_suites_total}, channels [thread or artifact links to watch], firstScreenWords (G5 first-screen cap),
@@ -75,6 +79,12 @@ const TOOLS = A.toolsDir || '(the gauntlet plugin scripts dir)'
 const READING = A.reading || ''
 const AUDIENCE = A.audience || ''
 const ANSWERS = Array.isArray(A.answers) ? A.answers : []
+// Owner answers are kept OUT of CTX and out of every prompt before their stage: one new answer would otherwise change
+// call 1 and a resume would re-run the whole workflow. Each answer is applied once, at the stage of the card it answers.
+const answerStage = a => { const s = (a && typeof a.stage === 'string') ? a.stage.trim() : ''; return ANSWER_STAGES.includes(s) ? s : 'intake' }
+const answersFor = stage => ANSWERS.filter(a => answerStage(a) === stage)
+// the cards among `answers` that no answers_applied entry names (an entry for the wrong card does not count)
+const unapplied = (answers, applied) => { const got = new Set((applied || []).map(x => String(x && x.card))); return answers.map(a => String(a && a.card)).filter(c => !got.has(c)) }
 const SPEND_CAP = Number(A.budgetUsd) > 0 ? Number(A.budgetUsd) : null
 const VOICE = (A.voice && typeof A.voice === 'object') ? A.voice : {}
 const CONC = (A.concurrency && typeof A.concurrency === 'object') ? A.concurrency : {}
@@ -149,7 +159,7 @@ const RULES = `GAUNTLET HARD RULES (every step):
 const CTX = `GAUNTLET RUN | track ${TRACK} | size ${SIZE} | risk ${RISK} | stop at ${STOP_AT}${NO_SHIP ? ' | no ship' : ''}
 Run folder: ${RUN}
 Goal (verbatim): ${GOAL}
-${READING ? `Owner-confirmed reading: ${READING}\n` : ''}${ANSWERS.length ? `Owner answers (bind every step; apply each everywhere it touches): ${JSON.stringify(ANSWERS)}\n` : ''}${AUDIENCE ? `Audience: ${AUDIENCE}\n` : ''}Targets: ${TARGETS.length ? TARGETS.join(', ') : '(find them during ground truth)'}
+${READING ? `Owner-confirmed reading: ${READING}\n` : ''}${AUDIENCE ? `Audience: ${AUDIENCE}\n` : ''}Targets: ${TARGETS.length ? TARGETS.join(', ') : '(find them during ground truth)'}
 Exemplars: ${EXEMPLARS.length ? EXEMPLARS.join(', ') : '(from the profile and ground truth)'}
 ${RULES}`
 
@@ -365,7 +375,7 @@ STEP S0: read-only history pass and premise check. The orchestrator already save
 3. Ambiguity: blocking=true ONLY if two readings would build different things, or the source material implies a different object than the literal words; then give the one-line question and the readings. Otherwise choose the best reading and state it in restatement.
 4. Premise: how the trigger and mechanism work today (code, threads, merged work), the value metric, whether this removes the human from the loop or only reshapes their work, and whether it already exists or was already fixed (check merged work and live behavior).
 5. Extract constraints (format instructions, references to copy exactly, stop points, limits, things to keep, things forbidden) with verbatim quotes; agreed scope items with source quotes; facts already set (owner-set dates, prices, approvals: set_by owner or stakeholder and protected=true; measured numbers protected=false); a deadline when the ask or its history names one (ISO time with the owner's time zone, plus the quote); promised handoffs ("X will tell Y"); the threads and artifact links where the requester or stakeholders may add input during the run (channels); items already decided (never ask these again); overlapping open asks on the same system.
-${ANSWERS.length ? `6. Owner answers to earlier decision cards: ${JSON.stringify(ANSWERS)}. Append each, verbatim, to ${RUN}/ask.md as a block headed "## answer | owner | <its at, or now as ISO with the owner's offset> | card <card id>"; write ${RUN}/answers.json as [{card, answer, at}] (keep earlier answers); apply each answer everywhere it touches (constraints.json, scope.json, facts.json as set_by owner and protected, with card: <the card id> and quote: <the answer> on any date row it sets, brief.md, the ledger) and mark its card closed. List where you applied each in answers_applied.` : ''}
+${answersFor('intake').length ? `6. Owner answers to earlier decision cards: ${JSON.stringify(answersFor('intake'))}. Append each, verbatim, to ${RUN}/ask.md as a block headed "## answer | owner | <its at, or now as ISO with the owner's offset> | card <card id>"; write ${RUN}/answers.json as [{card, answer, at}] (keep earlier answers); apply each answer everywhere it touches (constraints.json, scope.json, facts.json as set_by owner and protected, with card: <the card id> and quote: <the answer> on any date row it sets, brief.md, the ledger) and mark its card closed. List where you applied each in answers_applied.` : ''}
 7. Freeze windows and deadlines: write ${FREEZE} as [{kind: "freeze" | "deadline", start, end, quote (the owner's or the calendar's words, verbatim), source, weekday_start?, weekday_end?}] from the profile's freeze calendar, ${RUN}/ask.md, ${RUN}/rules.md and the threads you read ([] when there are none). Every track's deliverables and posts are checked against it (date-check.py events).
 Write or merge: ${RUN}/rules.md (standing rules that bind this run), ${RUN}/constraints.json (status open on new items), ${RUN}/scope.json, ${RUN}/facts.json and ${RUN}/prior-rejections.md (the owner's earlier rejection text for this surface, verbatim). Never drop lines the orchestrator wrote. Every facts.json row an owner set carries quote: the owner's words holding the value, verbatim and nothing added (from the ask at intake; after intake, an owner date row is set only by a yes to a date card "Use <date> for <what>?" and carries card: <its id> and quote: <that yes>). If this run redoes existing pages, templates or files and ${RUN}/backup/manifest.json does not list them yet, back them up now, before the baseline: python3 ${TOOLS}/text-audit.py snapshot <files> --out ${RUN}/backup --facts ${RUN}/facts.json (add --base <base branch> for files in a git repo). This is the last moment: once the baseline exists, snapshot --facts is refused and only the backups recorded now count as the owner's page. Then run python3 ${TOOLS}/text-audit.py facts-baseline ${RUN}/facts.json: it records the rows in ${RUN}/facts.baseline.json (append-only; later calls add a date row only when a yes to a date card sets it, it is a measured row with its evidence, or an intake backup holds it) and the trusted backups in ${RUN}/facts.intake-manifest.json, and the self-audit fails if a protected row later disappears or changes without the owner's OK. Return baseline_rows, baseline_sha256, intake_manifest_rows, intake_manifest_sha256 and started_at exactly as it prints them (the orchestrator keeps them: a baseline or intake manifest that later shrinks or changes, or a ${STARTED} whose time changes, fails the run). Edit nothing outside ${RUN}.`, { label: 'intake:history+premise', phase: 'Intake', schema: INTAKE })
   if (!r) throw new Error('gauntlet: the intake agent returned nothing; re-run before building on an unchecked premise')
@@ -379,13 +389,29 @@ Write or merge: ${RUN}/rules.md (standing rules that bind this run), ${RUN}/cons
   else GAPS.push({ kind: 'facts', where: 'intake', severity: 'high', detail: `intake returned no usable run start (started_at ${JSON.stringify(r.started_at)}): a later change to ${STARTED} cannot be caught` })
   log(`reading: ${r.restatement}`)
   if (r.sources_unreachable && r.sources_unreachable.length) log(`history sources not reached: ${r.sources_unreachable.join(', ')}`)
-  if (ANSWERS.length && (!r.answers_applied || r.answers_applied.length < ANSWERS.length)) GAPS.push({ kind: 'answers', where: 'intake', severity: 'high', detail: `only ${(r.answers_applied || []).length} of ${ANSWERS.length} owner answers were applied` })
+  const atIntake = answersFor('intake')
+  const missedAtIntake = unapplied(atIntake, r.answers_applied)
+  if (missedAtIntake.length) GAPS.push({ kind: 'answers', where: 'intake', severity: 'high', detail: `owner answers not applied at intake: ${missedAtIntake.join(', ')}` })
+  if (atIntake.length) log(`${atIntake.length} owner answer(s) apply at intake (no stage, or a stage this template does not know): a resume re-runs every step`)
   if (r.deadline && r.deadline.iso) {
     const t = await agent(`${CTX}
 DEADLINE TRIGGERS (G13). The ask has a dated deadline: ${r.deadline.iso} ("${r.deadline.quote}"). Create, in the tracker ${PROFILE} names (tracker.register), a trigger at T-3h and a go/no-go at T-90 minutes that checks CI, review findings, the kill switch and the deploy slot, each with a done_when. Never move or reinterpret the date. Return what you created with tracker ids.`, { label: 'intake:deadline-triggers', phase: 'Intake', schema: TRIGGERS })
     const kinds = new Set(((t && t.created) || []).filter(c => has(c.tracker_id)).map(c => c.kind))
     if (!kinds.has('t-3h') || !kinds.has('t-90')) GAPS.push({ kind: 'deadline', where: 'intake', severity: 'high', detail: `deadline ${r.deadline.iso} lacks ${['t-3h', 't-90'].filter(k => !kinds.has(k)).join(' and ')} trigger(s)` })
   }
+  return r
+}
+
+// ---- owner answers for a later stage: applied right before that stage, so every step before it stays cached on resume ----
+const APPLIED = { type: 'object', properties: { answers_applied: { type: 'array', items: { type: 'object', properties: { card: { type: 'string' }, applied_to: { type: 'array', items: { type: 'string' } } }, required: ['card', 'applied_to'] } }, summary: { type: 'string' } }, required: ['answers_applied', 'summary'] }
+async function applyAnswers(stage, phaseName) {
+  const mine = stage === 'intake' ? [] : answersFor(stage)
+  if (!mine.length) return null
+  const r = await agent(`${CTX}
+OWNER ANSWERS for the ${stage} stage: ${JSON.stringify(mine)}. They answer decision cards this run put to the owner at the ${stage} stage. Append each answer not yet in ${RUN}/ask.md, verbatim, as a block headed "## answer | owner | <its at, or now as ISO with the owner's offset> | card <card id>"; merge each into ${RUN}/answers.json as {card, answer, at, stage} (keep earlier answers); apply each answer everywhere it touches (constraints.json, scope.json, facts.json as set_by owner and protected, with card: <the card id> and quote: <the answer> on any date row it sets, brief.md, spec.md and threat-model.md when they exist, the ledger) and mark its card closed in ${RUN}/cards.json. Every later step reads ${RUN}/answers.json. List where you applied each in answers_applied. Edit nothing outside ${RUN}.`, { label: `answers:${stage}`, phase: phaseName, schema: APPLIED })
+  const missed = unapplied(mine, r && r.answers_applied)
+  if (missed.length) GAPS.push({ kind: 'answers', where: `answers:${stage}`, severity: 'high', detail: `owner answers for the ${stage} stage not applied: ${missed.join(', ')}` })
+  log(`${mine.length} owner answer(s) applied at the ${stage} stage; every step before it replays from cache on resume`)
   return r
 }
 
@@ -505,7 +531,8 @@ function lensProblems(l, v) {
   return p
 }
 async function gateLoop(o) {
-  const cap = Math.min(CAP, o.cap || CAP)
+  // minCap: a gate whose findings the run can fix itself (a spec) keeps fixing past a small maxRounds or size s
+  const cap = Math.max(o.minCap || 1, Math.min(CAP, o.cap || CAP))
   if (o.lenses.some(l => (l.measures || []).some(n => (MEASURE_RULES[n] || {}).brief))) await briefLimits(String(o.name).replace(/\W+/g, '-'))
   const ledger = new Map()
   const history = []
@@ -619,17 +646,58 @@ ${JSON.stringify(mine.map(f => ({ id: f.id, severity: f.severity, where: f.where
   const counts = { found: all.length, fixed: n('fixed'), refuted: n('refuted'), deferred: n('deferred'), open: n('open') + n('pending') }
   if (counts.fixed + counts.refuted + counts.deferred + counts.open !== counts.found) throw new Error(`gauntlet: ${o.name} ledger arithmetic broken`)
   const residuals = all.filter(f => LIVE.includes(f.status))
+  // owner residuals: a fixer said the finding needs an owner decision. Every other residual is one the run can still fix.
+  const ownerResiduals = residuals.filter(f => f.status === 'deferred')
+  const fixableResiduals = residuals.filter(f => f.status !== 'deferred')
   log(`${o.name}: ${status} (${stopReason}) | found ${counts.found} = fixed ${counts.fixed} + refuted ${counts.refuted} + deferred ${counts.deferred} + open ${counts.open}`)
-  return { name: o.name, status, stopReason, rounds: history.length, history, counts, residuals, ledger: all }
+  return { name: o.name, status, stopReason, rounds: history.length, history, counts, residuals, ownerResiduals, fixableResiduals, ledger: all }
 }
 
 // ---- BLOCKED residuals, taste ties and owner picks become decision cards (decision pack) ----
-async function decisionCards(items, why) {
-  if (!items.length) return { cards: [] }
-  const r = await step(`${CTX}
-DECISION CARDS (${why}). For each item below write one concrete card: the question, what happens if yes, your recommended pick, the alternative, real numbers, the metric that matches the question, the source (the owner or a stakeholder with a link; never an agent's unagreed plan), a default that applies if nobody answers, and a deadline (ISO with the time of day, the profile's decision timer from now in the owner's time zone). Card text never carries a calendar date an agent estimated (ship dates, phase dates, "by" dates): use phases with done_when, and only dates already in ${RUN}/facts.json (check with ${DATES} on your card text). At most 3 cards: merge related items, and resolve the rest yourself from ${RUN}/rules.md and the ledger. Build them with ${sk('decisions')} so the owner can answer in place, and return where they live. Answers come back as args.answers [{card, answer, at}] on the next invocation. Append every card to ${RUN}/cards.json as {id, question, items (the scope, constraint or facts ids it proposes), url (the page it asks to share, if any), created_at (the time now, ISO with the owner's offset)}, and set card on each item it proposes: only the owner's answer to that card can approve those items.
-${JSON.stringify(items)}`, { label: `decision-cards:${why.split(/[;:]/)[0].replace(/\W+/g, '-')}`, phase: 'Package', schema: CARDS, roles: ['decisions'] })
-  return r || { cards: [] }
+// stage: where the owner's answers apply on the next invocation (an ANSWER_STAGES entry; otherwise intake). Every card
+// comes back stamped with it, so the orchestrator returns answers as {card, answer, at, stage} and a resume replays every
+// step before that stage from cache. Items the writer resolves itself come back in resolved; an item neither carded nor
+// resolved gets a plain card built from the item itself, so a blocked run never reaches the owner with zero cards.
+const CARD_SCHEMA = { ...CARDS, properties: { ...CARDS.properties, cards: { ...CARDS.properties.cards, items: { ...CARDS.properties.cards.items, properties: { ...CARDS.properties.cards.items.properties, covers: { type: 'array', items: { type: 'string' } } } } }, resolved: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, how: { type: 'string' }, source: { type: 'string' } }, required: ['id', 'how', 'source'] } } } }
+const itemKey = (x, k) => String((x && x.id) || `item-${k + 1}`)
+function fallbackCard(x, key, stage) {
+  const it = x || {}
+  const [why, opts] = String(it.note || '').split('| options:').map(t => (t || '').trim())
+  return {
+    id: `${stage}-${key}`, question: String(it.question || it.problem || 'Decide this open item'),
+    what_happens: why || String(it.fix || 'the run applies the answer and continues'), pick: String(it.default || it.fix || opts || 'the recommended option in the ledger'),
+    alternative: opts || 'keep it as it is', source: String(it.where || it.evidence || `${RUN}/ledger.json`),
+    default: String(it.default || 'hold this item; nothing else waits on it'), deadline: '(the profile decision timer from now)', fallback: true,
+  }
+}
+async function decisionCards(items, why, stage) {
+  const st = ANSWER_STAGES.includes(stage) ? stage : 'intake'
+  if (!items.length) return { cards: [], resolved: [], stage: st }
+  const label = `decision-cards:${why.split(/[;:]/)[0].replace(/\W+/g, '-')}`
+  const keyed = items.map((x, k) => ({ x, key: itemKey(x, k) }))
+  const prompt = `${CTX}
+DECISION CARDS (${why}). For each item below write one concrete card: the question, what happens if yes, your recommended pick, the alternative, real numbers, the metric that matches the question, the source (the owner or a stakeholder with a link; never an agent's unagreed plan), a default that applies if nobody answers, and a deadline (ISO with the time of day, the profile's decision timer from now in the owner's time zone). Card text never carries a calendar date an agent estimated (ship dates, phase dates, "by" dates): use phases with done_when, and only dates already in ${RUN}/facts.json (check with ${DATES} on your card text). At most 3 cards: merge related items. An item you can settle yourself from ${RUN}/rules.md, ${RUN}/answers.json or the ledger goes in resolved (id: the item's key, how, and the source line that settles it) instead of a card; every other item must be on a card. On each card, covers lists the keys of the items it carries. Build them with ${sk('decisions')} so the owner can answer in place, and return where they live. Answers come back as args.answers [{card, answer, at, stage: "${st}"}] on the next invocation. Append every card to ${RUN}/cards.json as {id, question, items (the scope, constraint or facts ids it proposes), url (the page it asks to share, if any), stage: "${st}", created_at (the time now, ISO with the owner's offset)}, and set card on each item it proposes: only the owner's answer to that card can approve those items.
+${JSON.stringify(keyed.map(e => ({ key: e.key, ...e.x })))}`
+  let r = await step(prompt, { label, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
+  // an item is settled when the writer resolved it or a card covers it; a card that lists no covers counts for nothing
+  const unsettled = rr => {
+    const done = new Set([...((rr && rr.resolved) || []).map(x => String(x.id)), ...((rr && rr.cards) || []).flatMap(c => (c.covers || []).map(String))])
+    return keyed.filter(e => !done.has(e.key))
+  }
+  if (unsettled(r).length) {
+    log(`${label}: ${unsettled(r).length} item(s) on no card and not resolved; asking again`)
+    const again = await step(`${prompt}
+AGAIN: the last pass left these items on no card (by covers) and did not resolve them: ${JSON.stringify(unsettled(r).map(e => e.key))}. Each needs a card, or a resolved entry quoting the line that settles it.`, { label: `${label}:again`, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
+    if (again) r = again
+  }
+  const out = { cards: ((r && r.cards) || []).map(c => ({ ...c, stage: st })), resolved: (r && r.resolved) || [], location: r && r.location, stage: st }
+  if (unsettled(r).length) {
+    // plain cards are returned to the orchestrator only (not in cards.json, no decision pack): a high gap says so
+    GAPS.push({ kind: 'cards', where: label, severity: 'high', detail: `the card writer left ${unsettled(r).length} item(s) on no card: plain cards were built from the items and are not in ${RUN}/cards.json; add them there before sending` })
+    out.cards = [...out.cards, ...unsettled(r).map(e => ({ ...fallbackCard(e.x, e.key, st), stage: st }))]
+  }
+  if (out.resolved.length) log(`${label}: the card writer settled ${out.resolved.length} item(s) itself: ${out.resolved.map(x => `${x.id} (${x.source})`).join('; ')}`)
+  return out
 }
 
 // ---- S8 package: review page; skills.json is written from SKILL_LOG, never from memory ----
@@ -896,7 +964,7 @@ async function feedbackRound(it, cfg) {
   const base = passes.map(r => r.base).sort((a, b) => FB_STATUS_RANK[a] - FB_STATUS_RANK[b])[0]
   const residuals = passes.flatMap(r => [...r.gate.residuals, ...((r.after && r.after.residuals) || [])])
   const cardItems = [...(base === 'BLOCKED' ? residuals.filter(f => BLOCK_SEV.includes(f.severity)) : []), ...passes.flatMap(r => (r.after && r.after.cardItems) || [])]
-  const cards = cardItems.length ? await decisionCards(cardItems, 'feedback round residuals') : { cards: [] }
+  const cards = cardItems.length ? await decisionCards(cardItems, 'feedback round residuals', 'feedback') : { cards: [] }
   const pre = settle(base)
   const last = passes[passes.length - 1]
   const diffs = passes.map(r => `${r.RD}/diff.html`)
@@ -1106,6 +1174,7 @@ if (it.ambiguity.blocking && !READING) {
 // final commit, then the same pre-ship, deploy and live verify as the main run. Fast path (default unless strict
 // risk or a stop before live): each owner-requested fix ships as it lands, one note at a time (#3 retro) ----
 if (FEEDBACK.length) {
+  await applyAnswers('feedback', 'Fix')
   const FB_SHIP_EACH = typeof A.shipEachFix === 'boolean' ? A.shipEachFix : (RISK !== 'strict' && STOP_AT === 'live' && !NO_SHIP && TRACK !== 'review')
   return await feedbackRound(it, {
     deliverable: `the batch branches and worktrees in ${RUN}/build/*-report.json, and the final screens in ${RUN}/shots/final/`,
@@ -1210,20 +1279,44 @@ const SPEC_LENSES = [
 ]
 // experiment guard (#19, #58): only agreed arms, and a design that can answer the question in time
 if (TRACK === 'experiment') SPEC_LENSES.push({ key: 'experiment-design', measures: ['arms_not_agreed', 'unanswerable_design'], who: `the experiment design reviewer. For every arm in ${RUN}/spec.md, quote the owner's request that asked for it (${RUN}/ask.md, ${RUN}/rules.md); an arm nobody agreed to counts in arms_not_agreed (limit 0) and must be shown to the owner first, not built. Using the decision bar in ${RUN}/brief.md (metric, minimum detectable effect, threshold) and the REAL weekly traffic on the surface (measure it; write the query and result to ${RUN}/ground-truth/traffic.md), compute the sample each arm needs and the weeks to answer. A design that needs more than ${MAX_TEST_WEEKS} weeks, or a multi-arm design whose result cannot say which option is better (owner: "1 test with eight arms doesn't tell us what's better"), counts as unanswerable_design = 1 (limit 0): propose the smallest design that answers the question.` })
+// owner answers to spec cards land here, after the spec draft: intake, ground truth, frame and the draft replay from cache
+await applyAnswers('spec', 'Spec')
+// A spec finding is an ordinary defect the run can fix itself unless a fixer marks it needs_owner. The loop gets at least 3
+// rounds (2 fix passes) even at size s, so findings raised in the last re-gate get fixed instead of ending the run.
+const SPEC_CAP = 4
 const specGate = await gateLoop({
   name: 'spec',
   target: `${RUN}/spec.md${needsThreat ? ` and ${RUN}/threat-model.md` : ''}`,
   lenses: SPEC_LENSES,
   minScore: 0,
-  cap: 2,
-  fixers: [{ key: 'spec', scope: `${RUN}/spec.md and ${RUN}/threat-model.md: resolve each finding (fix it, dispute it with evidence, or list it as an owner question); never drop scope and never add enforcement` }],
+  cap: SPEC_CAP,
+  minCap: 3,
+  fixers: [{ key: 'spec', scope: `${RUN}/spec.md and ${RUN}/threat-model.md: resolve each finding (fix it, or dispute it with evidence); never drop scope and never add enforcement. needs_owner is ONLY for a choice the owner must make (scope, money, policy, a promise to customers, a trade-off between two things the owner asked for); a defect in the spec's own text, design or tests is fixed, never sent to the owner` }],
   reframe: 'rewrite the failing part of the spec around the existing code path and the decisions ledger',
 })
-if (specGate.status === 'BLOCKED') {
-  const cards = await decisionCards(specGate.residuals.filter(f => BLOCK_SEV.includes(f.severity)), 'spec findings open after the re-gate')
-  const follow = await followThrough(it, cards.cards)
-  return { status: 'BLOCKED', stage: 'spec', residuals: specGate.residuals.map(f => ({ id: f.id, severity: f.severity, problem: f.problem, note: f.note || '' })), decision_cards: cards.cards, follow_through: follow.tasks, gaps: GAPS, runDir: RUN, next: 'Nothing was built. Send the decision cards; re-invoke with answers.' }
+// BLOCKED at spec only when a residual truly needs the owner, and then always with a decision card for it. Residuals the
+// run can fix are carried into the build as spec checks: the builder meets each one and the code gate verifies each one.
+// a spec gate that did not hear from every lens was never fully reviewed: say so (a high gap holds the final PASS)
+const specMissing = specGate.history.reduce((m, h) => Math.max(m, h.missing || 0), 0)
+if (specMissing) {
+  GAPS.push({ kind: 'gate', where: 'spec', severity: 'high', detail: `${specMissing} spec lens(es) returned nothing in at least one round: the spec was not fully reviewed` })
+  log(`spec: ${specMissing} lens(es) returned nothing in a round: the spec was not fully reviewed (high gap)`)
 }
+let specOwner = specGate.ownerResiduals.filter(f => BLOCK_SEV.includes(f.severity))
+let specCards = { cards: [], resolved: [] }
+if (specOwner.length) {
+  specCards = await decisionCards(specOwner, 'spec findings that need the owner', 'spec')
+  const settled = new Set(specCards.resolved.map(x => String(x.id)))
+  specOwner = specOwner.filter(f => !settled.has(f.id))
+}
+if (specOwner.length) {
+  const follow = await followThrough(it, specCards.cards)
+  return { status: 'BLOCKED', stage: 'spec', residuals: specGate.residuals.map(f => ({ id: f.id, severity: f.severity, problem: f.problem, status: f.status, note: f.note || '' })), decision_cards: specCards.cards, follow_through: follow.tasks, gaps: GAPS, runDir: RUN, next: `Nothing was built: ${specOwner.length} spec finding(s) need the owner. Send the decision cards; re-invoke with resumeFromRunId and answers [{card, answer, at, stage: "spec"}] (keep earlier answers with their stage). Every step before the spec gate replays from cache.` }
+}
+const SPEC_SETTLED = new Map(specCards.resolved.map(x => [String(x.id), `${x.how} (${x.source})`]))
+// a non-blocking owner question rides along with its options; the builder takes the recommended one and says so
+const SPEC_CHECKS = specGate.residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, fix: SPEC_SETTLED.get(f.id) || (f.status === 'deferred' ? `owner question (not blocking): ${f.note || ''}` : f.fix) }))
+if (SPEC_CHECKS.length) log(`spec: ${SPEC_CHECKS.length} finding(s) the run can fix itself carried into the build as spec checks (c/h/m/l ${['critical', 'high', 'medium', 'low'].map(s => SPEC_CHECKS.filter(f => f.severity === s).length).join('/')}); none needs the owner`)
 
 // ---- S5 build: one builder per repo, no barrier between repos ----
 const built = await suiteFan(REPOS.map(r => () => step(`${CTX}
@@ -1234,8 +1327,11 @@ BUILD in ${r.key} (${r.path}). ${TRACK === 'review' ? 'Rebuild the PRs for this 
 - When done, invoke ${sk('simplify')} on the diff and apply its fixes. If the profile lists a local review tool, run it time-boxed in the background and fix its findings.${TRACK === 'tool' && mapped('plugin_review') ? ` Invoke ${sk('plugin_review')} on the plugin or skill and fix its findings; run python3 ${TOOLS}/portability_scrub.py on files and git history.` : ''}
 - Commit. Push and open a PR only when the repo's practice needs CI for review; batch pushes to one per round. Never merge.
 - If any rendered surface changed (pages, components, templates, styles, emails, error states, admin), render every changed screen with node ${TOOLS}/shoot.mjs at 1440 then 390, light and dark, into ${RUN}/shots/build/${r.key}/ (before from the base branch, after from yours) and open each PNG.
-Return: branch, worktree path, PR link if any, tests and their results, every changed file, a "not done" list (empty only if nothing is left), migrations and runtimes. Write the same report to ${RUN}/build/${r.key}-report.json.`, { label: `build:${r.key}`, phase: 'Build', schema: BUILD_REPORT, roles: TRACK === 'tool' ? ['simplify', 'plugin_review'] : ['simplify'] })), 'build', 'Build')
+${SPEC_CHECKS.length ? `- Spec checks carried from the spec gate (open spec findings that need no owner decision): settle each in ${RUN}/spec.md first if it is a spec gap, then meet it in the code with a test. One you cannot meet goes in "not done" with its id. ${JSON.stringify(SPEC_CHECKS)}
+` : ''}Return: branch, worktree path, PR link if any, tests and their results, every changed file, a "not done" list (empty only if nothing is left), migrations and runtimes. Write the same report to ${RUN}/build/${r.key}-report.json.`, { label: `build:${r.key}`, phase: 'Build', schema: BUILD_REPORT, roles: TRACK === 'tool' ? ['simplify', 'plugin_review'] : ['simplify'] })), 'build', 'Build')
 log(`builders returned: ${built.filter(Boolean).length}/${REPOS.length}`)
+// owner answers to cards from the stop (code, ui or verify residuals) land here: everything up to the build replays from cache
+await applyAnswers('stop', 'Build')
 const changed = built.filter(Boolean).flatMap(b => b.changed_files || [])
 const uiFiles = changed.filter(f => UI_FILE.test(f))
 if (uiFiles.length && !HAS_UI) { HAS_UI = true; log(`UI detected in the diff (${uiFiles.slice(0, 5).join(', ')}${uiFiles.length > 5 ? ', ...' : ''}): design lens, annotated shots and craft/polish now apply`) }
@@ -1283,11 +1379,11 @@ Then burn numbered viewer-only callouts into the final shots with node ${TOOLS}/
 
 // ---- S6 code gate ----
 const CODE_LENSES = [
-  { key: 'correctness', who: `a correctness reviewer: logic, edge cases, and the cross-repo contract (request and response shapes, names, states) against ${RUN}/spec.md. Read every diff in full.` },
+  { key: 'correctness', who: `a correctness reviewer: logic, edge cases, and the cross-repo contract (request and response shapes, names, states) against ${RUN}/spec.md. Read every diff in full.${SPEC_CHECKS.length ? ` Spec checks carried from the spec gate: each one the code and its tests do not meet is a finding with its severity: ${JSON.stringify(SPEC_CHECKS)}` : ''}` },
   { key: 'tests', who: 'a tests and silent-failure reviewer: missing tests for each scope item, swallowed errors, fallbacks that hide failures, flaky waits.' },
   { key: 'security', who: `a security reviewer for any new attack surface${needsThreat ? `; check each mitigation in ${RUN}/threat-model.md is implemented and tested` : ''}.` },
   { key: 'domain', who: `${LENS.domain.who} Statistics, money and fraud logic must match the domain model; no duplicated business logic.` },
-  { key: 'scope', measures: ['not_done_open'], who: `the build-vs-scope reviewer: every builder "not done" item and every ${RUN}/scope.json line is either built with a test or a finding. Builder not-done items: ${JSON.stringify(notDone)}. Read every builder report in ${RUN}/build/ in full. Report measure not_done_open (limit 0).` },
+  { key: 'scope', measures: ['not_done_open'], who: `the build-vs-scope reviewer: every builder "not done" item, every ${RUN}/scope.json line${SPEC_CHECKS.length ? ` and every carried spec check (${SPEC_CHECKS.map(f => f.id).join(', ')})` : ''} is either built with a test or a finding. Builder not-done items: ${JSON.stringify(notDone)}. Read every builder report in ${RUN}/build/ in full. Report measure not_done_open (limit 0).` },
 ]
 if (migs.length) CODE_LENSES.push({ key: 'migrations-runtime', measures: ['unverified'], who: `the G7 migrations and runtimes reviewer. Each item below must have a real migrate on a fresh database (migrations) or a smoke run on the real images (runtimes), re-run by you if the report is unclear; numbers checked against open PRs. ${JSON.stringify(migs)} Report measure unverified (limit 0).` })
 if (HAS_UI) CODE_LENSES.push({ ...LENS.craft, key: 'design', who: `${LENS.craft.who} Judge the real renders in ${RUN}/shots/build/ and ${RUN}/shots/final/.` })
@@ -1299,7 +1395,7 @@ const gate = REPOS.length ? await gateLoop({
   refute: true,
   fixers: REPOS.map(r => ({ key: r.key, scope: `repo ${r.key} (${r.path}) on its batch branch; commit with hooks; one push per round` })),
   fixRoles: ['simplify'],
-  fixNote: `After fixing, invoke ${sk('simplify')} on the new diff, run the full relevant test suites, and commit. Never merge.`,
+  fixNote: `After fixing, invoke ${sk('simplify')} on the new diff, run the full relevant test suites, and commit. Never merge.${answersFor('stop').length ? ` The owner answered cards from the last stop (${RUN}/answers.json): ${JSON.stringify(answersFor('stop'))}; settle each finding they cover the way the answer says.` : ''}`,
   reframe: 'restructure the failing part around the existing code path instead of patching around it; add the missing test that reproduces each finding first',
 }) : { name: 'code', status: 'PASS', stopReason: 'no code', rounds: 0, history: [], counts: { found: 0, fixed: 0, refuted: 0, deferred: 0, open: 0 }, residuals: [], ledger: [] }
 if (REPOS.length && gate.status !== 'BLOCKED') await milestonePreview('S6 PASS', [`code gate ${gate.status}: ${gate.counts.found} findings, ${gate.counts.fixed} fixed, ${gate.counts.refuted} refuted`, `branches and PRs in ${RUN}/build/*-report.json`, ...(HAS_UI ? [`annotated screens in ${RUN}/shots/final/`] : [])], 'the real review on the final commit, coverage, staging end to end and the ship step')
@@ -1444,10 +1540,10 @@ let base = !gatesOk ? 'BLOCKED'
 if (base !== 'BLOCKED' && (ship.state === 'held_wait' || ship.state === 'held_owner' || (opsRun && opsRun.state === 'awaiting_ok'))) base = 'HELD'
 // strict risk: the owner sees the annotated preview now, answers on a card, and a tracked task resumes the ship step on the OK (#99)
 if (ship.state === 'held_owner' && base === 'HELD') await milestonePreview('awaiting your OK to ship', [`gates passed: code ${gate.status}, verify ${verify.status}`, `annotated before/after in ${RUN}/shots/final/`, `review page ${RUN}/review/index.html`], 'nothing: it ships after your OK')
-const residuals = [...specGate.residuals, ...((uiGate && uiGate.residuals) || []), ...gate.residuals, ...verify.residuals, ...shipResiduals(ship)]
-const cards = base === 'BLOCKED' ? await decisionCards(residuals.filter(f => BLOCK_SEV.includes(f.severity)), 'blocking residuals at the stop') : { cards: [] }
-const opsCard = (opsRun && opsRun.state === 'awaiting_ok') ? await decisionCards([{ question: `Run the real write? Dry run: ${RUN}/live/dry-run.json`, default: 'do not write until the owner says yes' }], 'ops real run needs the owner OK') : { cards: [] }
-const ownerShipCard = ship.state === 'held_owner' && base === 'HELD' ? await decisionCards([{ question: `Ship it? ${RISK === 'strict' ? 'This touches the strict risk class' : 'The new screens were designed inside this build and the owner proxy is not trusted this run'}, so it waits for your OK on the annotated preview (${RUN}/review/index.html). Yes merges and deploys at the next slot, then live-verifies.`, gates: { code: gate.status, verify: verify.status }, deadline_hint: it.deadline || null, default: 'hold: nothing merges without the owner OK' }], 'strict risk; owner approves the preview before merge') : { cards: [] }
+const residuals = [...((uiGate && uiGate.residuals) || []), ...gate.residuals, ...verify.residuals, ...shipResiduals(ship)]
+const cards = base === 'BLOCKED' ? await decisionCards(residuals.filter(f => BLOCK_SEV.includes(f.severity)), 'blocking residuals at the stop', 'stop') : { cards: [] }
+const opsCard = (opsRun && opsRun.state === 'awaiting_ok') ? await decisionCards([{ question: `Run the real write? Dry run: ${RUN}/live/dry-run.json`, default: 'do not write until the owner says yes' }], 'ops real run needs the owner OK', 'stop') : { cards: [] }
+const ownerShipCard = ship.state === 'held_owner' && base === 'HELD' ? await decisionCards([{ question: `Ship it? ${RISK === 'strict' ? 'This touches the strict risk class' : 'The new screens were designed inside this build and the owner proxy is not trusted this run'}, so it waits for your OK on the annotated preview (${RUN}/review/index.html). Yes merges and deploys at the next slot, then live-verifies.`, gates: { code: gate.status, verify: verify.status }, deadline_hint: it.deadline || null, default: 'hold: nothing merges without the owner OK' }], 'strict risk; owner approves the preview before merge', 'stop') : { cards: [] }
 const allCards = [...cards.cards, ...opsCard.cards, ...ownerShipCard.cards]
 const pre = settle(base)
 const pkg = await packageRun({ status: pre, track: TRACK, repos: REPOS, intake: it, brief: brief && brief.summary, spec, threat, spec_gate: specGate, ui_detected: HAS_UI, ui_pass: uiPass && uiPass.summary, ui_gate: uiGate, gate, verify, ladder, ops: opsRun, ship, decision_cards: allCards },
@@ -1468,6 +1564,8 @@ return {
   ops: opsRun,
   rounds: { spec: specGate.rounds, ui: uiGate ? uiGate.rounds : 0, code: gate.rounds, verify: verify.rounds },
   scores_by_round: gate.history,
+  spec_checks_carried: SPEC_CHECKS,
+  spec_owner_resolved: specCards.resolved,
   counts: { spec: specGate.counts, ...(uiGate ? { ui: uiGate.counts } : {}), code: gate.counts, verify: verify.counts },
   owner_pick: OWNER_PICK,
   residuals: residuals.map(f => ({ id: f.id, severity: f.severity, where: f.where, problem: f.problem, status: f.status, note: f.note || '' })),
@@ -1482,7 +1580,7 @@ return {
   audit,
   runDir: RUN,
   orchestrator_next: [...orchestratorNext(pkg), ...(ship.coverage ? [`Open every live capture in must_open yourself and compare each with ${RUN}/scope.json before calling it live (G12, #93).`] : [])],
-  next: status === 'BLOCKED' ? 'Report the residuals and gaps with evidence and the decision cards; nothing merges over them.'
+  next: status === 'BLOCKED' ? 'Report the residuals and gaps with evidence and the decision cards; nothing merges over them. Answers go back with resumeFromRunId as [{card, answer, at, stage}] using each card\'s stage, so every step before that stage replays from cache.'
     : status === 'HELD' ? `Held: ${ship.state === 'held_wait' ? `${ship.why} (until ${ship.wait_until || 'unknown'}); the follow-through task re-runs the ship step`
       : ship.state === 'held_owner' ? `strict risk: send the owner the preview and the ship card; on the OK re-invoke with resumeFromRunId and ownerApproved: true (the follow-through task tracks it)`
         : 'the ops real run needs the owner OK; re-invoke with opsApproved: true'}.`
