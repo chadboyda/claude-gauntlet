@@ -64,9 +64,10 @@ mode = flatCount >= 1 ? 'REFRAME' : 'FIX'
 
 ## 6. Mid-run steering
 
-- Append the new instruction to `ask.md`, edit the persisted script in the run folder, and re-invoke with resume; finished phases come back from the cache.
+- A new owner note goes in with `scripts/steer.py <runDir> "<note>"` (verbatim). Every agent reads `steer.md` at its start, so the note takes effect at the next step; the steer gate before packaging confirms every block was filed, acknowledged and applied.
+- When the steps themselves must change, append the instruction to `ask.md`, edit the persisted script in the run folder while the run is stopped, and re-invoke with resume; finished phases come back from the cache.
 - Never message running agents or workflow agents. A message to a busy agent is lost or starts a duplicate.
-- Watch the requester's thread and artifact comments during the run; fold new input into `ask.md` and steer.
+- Watch the requester's thread and artifact comments during the run; fold new input into `ask.md`, and pass owner notes in with `steer.py`.
 
 ## 7. Restart and kill hygiene
 

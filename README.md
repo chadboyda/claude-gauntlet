@@ -94,6 +94,16 @@ Flags: `--track`, `--size s|m|l`, `--stop-at mock|preview|merge|live`, `--dry-ru
 
 `/gauntlet` is the opt-in to multi-agent workflows: the command copies the matching template into the run folder and runs it with the Workflow tool at every size, recording the choice in `orchestration.json`. It runs the same phases inline with subagents only when the Workflow tool is absent or fails to start, and an inline run still owes every skill role and the review page (`report-check.py` checks all three). Smoke and test runs (`--quiet`, `--smoke`, `--test`, `GAUNTLET_NO_OPEN`, or any headless session) never open a page or send a preview. Headless runs (`claude -p "/gauntlet ..."`) need `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, or the session stops the background workflow 10 minutes after its last turn.
 
+## Steering a running run
+
+New owner notes go in while the run works, through the steering inbox:
+
+```
+python3 skills/gauntlet/scripts/steer.py <runDir> "<the owner's words, verbatim>"
+```
+
+The main session uses `steer.py`: not a message to workflow agents, and not a new run. The note takes effect at the next agent step, so the owner never waits for a round to end. Every agent reads `<runDir>/steer.md` first, files each new block into the round's `notes.json` and `brief.md` (marked steered) and records it in `steer-ack.jsonl`. Before packaging, `steer.py check` must show every block filed, acknowledged and applied, or the run gets one more fix pass and never delivers a PASS with a note open. A note that lands after packaging is caught by `steer.py check <runDir>`, which the main session runs before any report (resume if it exits 1). A resumed run picks up blocks added while it was stopped when it is passed a new `invocation`.
+
 ## Known residuals
 
 The owner-OK and owner-date guards fail closed: anything they cannot parse counts as "not OK to share" or "date not
@@ -148,6 +158,7 @@ gauntlet/
       open-review.py                    opens the review page once for a real owner run; never for smoke, test or headless runs
       coverage.py                       G8 coverage table from scope.json and not-done lists
       constraints-check.py              every constraint met or changed with the owner's OK
+      steer.py                          steering inbox: add an owner note mid-run; pending, fold, done, check
       spot-sample.py                    random plus known-bad samples that never repeat (G17)
       gauntlet_profile.py               reads the profile's YAML block without third-party packages
       setup.py                          maps installed skills to roles, writes the profile, plans and runs installs
