@@ -596,7 +596,7 @@ else {
   //   b. a feedback round points the preamble at its own round's notes.json, and the auditor counts steered items in scope;
   //   c. the steer check runs before the package step, fresh on each invocation, without changing any earlier prompt;
   //   d. an open block gets one fix pass, and a block still open after it is a high gap, never a PASS;
-  //   e. steer.py itself: add, fold once under a lock with the next id, acknowledge, done, check.
+  //   e. steer.py --self-test: add, fold once under a lock with the next id, acknowledge, done, check.
   {
     const tbad = []
     const PRE = 'OWNER STEERING ('
@@ -642,35 +642,8 @@ else {
       if (!((stuck.result && stuck.result.gaps) || []).some(g => g.kind === 'steer' && g.severity === 'high')) tbad.push('steer gate: a block still open after the fix pass is not a high gap')
       if (stuck.result && ['PASS', 'PASS_WITH_RESIDUALS'].includes(stuck.result.status)) tbad.push(`steer gate: delivered ${stuck.result.status} with a steer block open`)
     }
-    {
-      const sd = mkdtempSync(join(tmp, 'steer-'))
-      const steer = (...a) => { try { return { code: 0, out: execFileSync('python3', [join(here, 'steer.py'), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } } catch (e) { return { code: e.status, out: `${e.stdout || ''}${e.stderr || ''}` } } }
-      const rd = join(sd, 'feedback', 'round-5')
-      execFileSync('mkdir', ['-p', rd])
-      writeFileSync(join(rd, 'notes.json'), JSON.stringify([{ id: 'fb5-19', quote: 'earlier' }]))
-      writeFileSync(join(sd, 'brief.md'), '# Brief\n')
-      writeFileSync(join(sd, 'ask.md'), 'the ask\n')
-      const at = '2026-12-03T15:35:00-06:00'
-      steer(sd, 'i keep hearing the same 5 | clips', '--at', at)
-      const dup = JSON.parse(steer(sd, 'a second note', '--at', at).out || '{}')
-      if (dup.block === at) tbad.push('steer.py: two blocks got the same header time')
-      if (steer('check', sd).code !== 1) tbad.push('steer.py: check passed with unfiled blocks')
-      const pend = JSON.parse(steer('pending', sd, '--agent', 'build').out || '[]')
-      if (pend.length !== 2 || pend[0].quote !== 'i keep hearing the same 5 | clips') tbad.push('steer.py: pending does not list both blocks with the verbatim quote')
-      const fold = (agent, extra = []) => steer('fold', sd, '--notes', join(rd, 'notes.json'), '--block', at, '--agent', agent, ...extra)
-      const f1 = JSON.parse(fold('build', ['--restated', 'vary the voice', '--touch', 'show.js take selection']).out || '{}')
-      fold('judge')
-      const notes = JSON.parse(readFileSync(join(rd, 'notes.json'), 'utf8'))
-      if (f1.id !== 'fb5-20' || notes.filter(n => n.steer === at).length !== 1) tbad.push(`steer.py: fold did not file the block once with the next id (got ${f1.id}, ${notes.length} notes)`)
-      if (!readFileSync(join(sd, 'brief.md'), 'utf8').includes(`steered ${at} (fb5-20): show.js take selection`)) tbad.push('steer.py: fold did not add the touch item to brief.md marked steered')
-      if (!readFileSync(join(sd, 'ask.md'), 'utf8').includes(`## steer | owner | ${at} | steer.md`)) tbad.push('steer.py: add did not mirror the block into ask.md')
-      const acks = readFileSync(join(sd, 'steer-ack.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
-      if (!acks.some(x => x.agent === 'build' && x.round === '5') || !acks.some(x => x.agent === 'judge')) tbad.push('steer.py: acknowledgements lack {block, round, agent}')
-      if (JSON.parse(steer('pending', sd, '--agent', 'build').out || '[]').some(b => b.at === at)) tbad.push('steer.py: pending still lists a block the agent acknowledged')
-      steer('done', sd, '--block', at, '--agent', 'build', '--evidence', 'rotated the intro take per visit in show.js')
-      const left = JSON.parse(steer('check', sd).out || '{}')
-      if ((left.missing || []).length !== 1 || left.missing[0].block === at) tbad.push('steer.py: check does not clear an applied block or keep the open one')
-    }
+    try { execFileSync('python3', [join(here, 'steer.py'), '--self-test'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }
+    catch (e) { tbad.push(`steer.py --self-test: ${String(e.stdout || e.message).trim().split('\n').filter(l => /^FAIL|self-test/.test(l)).join('; ')}`) }
     if (tbad.length) { failed++; console.log(`FAIL steering self-test:\n  - ${tbad.join('\n  - ')}`) }
     else console.log('ok   steering self-test: every prompt reads steer.md first, feedback rounds file steers in their own notes, the steer gate runs fresh before packaging and never delivers an open block, steer.py files each block once')
   }
