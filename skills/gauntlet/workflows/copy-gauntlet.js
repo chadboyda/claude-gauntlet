@@ -77,6 +77,8 @@ const ANSWERS = Array.isArray(A.answers) ? A.answers : []
 // call 1 and a resume would re-run the whole workflow. Each answer is applied once, at the stage of the card it answers.
 const answerStage = a => { const s = (a && typeof a.stage === 'string') ? a.stage.trim() : ''; return ANSWER_STAGES.includes(s) ? s : 'intake' }
 const answersFor = stage => ANSWERS.filter(a => answerStage(a) === stage)
+// the cards among `answers` that no answers_applied entry names (an entry for the wrong card does not count)
+const unapplied = (answers, applied) => { const got = new Set((applied || []).map(x => String(x && x.card))); return answers.map(a => String(a && a.card)).filter(c => !got.has(c)) }
 const SPEND_CAP = Number(A.budgetUsd) > 0 ? Number(A.budgetUsd) : null
 const VOICE = (A.voice && typeof A.voice === 'object') ? A.voice : {}
 const CONC = (A.concurrency && typeof A.concurrency === 'object') ? A.concurrency : {}
@@ -382,7 +384,8 @@ Write or merge: ${RUN}/rules.md (standing rules that bind this run), ${RUN}/cons
   log(`reading: ${r.restatement}`)
   if (r.sources_unreachable && r.sources_unreachable.length) log(`history sources not reached: ${r.sources_unreachable.join(', ')}`)
   const atIntake = answersFor('intake')
-  if (atIntake.length && (!r.answers_applied || r.answers_applied.length < atIntake.length)) GAPS.push({ kind: 'answers', where: 'intake', severity: 'high', detail: `only ${(r.answers_applied || []).length} of ${atIntake.length} owner answers were applied` })
+  const missedAtIntake = unapplied(atIntake, r.answers_applied)
+  if (missedAtIntake.length) GAPS.push({ kind: 'answers', where: 'intake', severity: 'high', detail: `owner answers not applied at intake: ${missedAtIntake.join(', ')}` })
   if (atIntake.length) log(`${atIntake.length} owner answer(s) apply at intake (no stage, or a stage this template does not know): a resume re-runs every step`)
   if (r.deadline && r.deadline.iso) {
     const t = await agent(`${CTX}
@@ -400,8 +403,8 @@ async function applyAnswers(stage, phaseName) {
   if (!mine.length) return null
   const r = await agent(`${CTX}
 OWNER ANSWERS for the ${stage} stage: ${JSON.stringify(mine)}. They answer decision cards this run put to the owner at the ${stage} stage. Append each answer not yet in ${RUN}/ask.md, verbatim, as a block headed "## answer | owner | <its at, or now as ISO with the owner's offset> | card <card id>"; merge each into ${RUN}/answers.json as {card, answer, at, stage} (keep earlier answers); apply each answer everywhere it touches (constraints.json, scope.json, facts.json as set_by owner and protected, with card: <the card id> and quote: <the answer> on any date row it sets, brief.md, spec.md and threat-model.md when they exist, the ledger) and mark its card closed in ${RUN}/cards.json. Every later step reads ${RUN}/answers.json. List where you applied each in answers_applied. Edit nothing outside ${RUN}.`, { label: `answers:${stage}`, phase: phaseName, schema: APPLIED })
-  const n = ((r && r.answers_applied) || []).length
-  if (n < mine.length) GAPS.push({ kind: 'answers', where: `answers:${stage}`, severity: 'high', detail: `only ${n} of ${mine.length} owner answers for the ${stage} stage were applied` })
+  const missed = unapplied(mine, r && r.answers_applied)
+  if (missed.length) GAPS.push({ kind: 'answers', where: `answers:${stage}`, severity: 'high', detail: `owner answers for the ${stage} stage not applied: ${missed.join(', ')}` })
   log(`${mine.length} owner answer(s) applied at the ${stage} stage; every step before it replays from cache on resume`)
   return r
 }
@@ -649,7 +652,7 @@ ${JSON.stringify(mine.map(f => ({ id: f.id, severity: f.severity, where: f.where
 // comes back stamped with it, so the orchestrator returns answers as {card, answer, at, stage} and a resume replays every
 // step before that stage from cache. Items the writer resolves itself come back in resolved; an item neither carded nor
 // resolved gets a plain card built from the item itself, so a blocked run never reaches the owner with zero cards.
-const CARD_SCHEMA = { ...CARDS, properties: { ...CARDS.properties, resolved: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, how: { type: 'string' }, source: { type: 'string' } }, required: ['id', 'how', 'source'] } } } }
+const CARD_SCHEMA = { ...CARDS, properties: { ...CARDS.properties, cards: { ...CARDS.properties.cards, items: { ...CARDS.properties.cards.items, properties: { ...CARDS.properties.cards.items.properties, covers: { type: 'array', items: { type: 'string' } } } } }, resolved: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, how: { type: 'string' }, source: { type: 'string' } }, required: ['id', 'how', 'source'] } } } }
 const itemKey = (x, k) => String((x && x.id) || `item-${k + 1}`)
 function fallbackCard(x, key, stage) {
   const it = x || {}
@@ -662,26 +665,32 @@ function fallbackCard(x, key, stage) {
   }
 }
 async function decisionCards(items, why, stage) {
-  if (!items.length) return { cards: [], resolved: [], stage: '' }
   const st = ANSWER_STAGES.includes(stage) ? stage : 'intake'
+  if (!items.length) return { cards: [], resolved: [], stage: st }
   const label = `decision-cards:${why.split(/[;:]/)[0].replace(/\W+/g, '-')}`
   const keyed = items.map((x, k) => ({ x, key: itemKey(x, k) }))
   const prompt = `${CTX}
-DECISION CARDS (${why}). For each item below write one concrete card: the question, what happens if yes, your recommended pick, the alternative, real numbers, the metric that matches the question, the source (the owner or a stakeholder with a link; never an agent's unagreed plan), a default that applies if nobody answers, and a deadline (ISO with the time of day, the profile's decision timer from now in the owner's time zone). Card text never carries a calendar date an agent estimated (ship dates, phase dates, "by" dates): use phases with done_when, and only dates already in ${RUN}/facts.json (check with ${DATES} on your card text). At most 3 cards: merge related items. An item you can settle yourself from ${RUN}/rules.md, ${RUN}/answers.json or the ledger goes in resolved (id: the item's key, how, and the source line that settles it) instead of a card; every other item must be on a card. Build them with ${sk('decisions')} so the owner can answer in place, and return where they live. Answers come back as args.answers [{card, answer, at, stage: "${st}"}] on the next invocation. Append every card to ${RUN}/cards.json as {id, question, items (the scope, constraint or facts ids it proposes), url (the page it asks to share, if any), stage: "${st}", created_at (the time now, ISO with the owner's offset)}, and set card on each item it proposes: only the owner's answer to that card can approve those items.
+DECISION CARDS (${why}). For each item below write one concrete card: the question, what happens if yes, your recommended pick, the alternative, real numbers, the metric that matches the question, the source (the owner or a stakeholder with a link; never an agent's unagreed plan), a default that applies if nobody answers, and a deadline (ISO with the time of day, the profile's decision timer from now in the owner's time zone). Card text never carries a calendar date an agent estimated (ship dates, phase dates, "by" dates): use phases with done_when, and only dates already in ${RUN}/facts.json (check with ${DATES} on your card text). At most 3 cards: merge related items. An item you can settle yourself from ${RUN}/rules.md, ${RUN}/answers.json or the ledger goes in resolved (id: the item's key, how, and the source line that settles it) instead of a card; every other item must be on a card. On each card, covers lists the keys of the items it carries. Build them with ${sk('decisions')} so the owner can answer in place, and return where they live. Answers come back as args.answers [{card, answer, at, stage: "${st}"}] on the next invocation. Append every card to ${RUN}/cards.json as {id, question, items (the scope, constraint or facts ids it proposes), url (the page it asks to share, if any), stage: "${st}", created_at (the time now, ISO with the owner's offset)}, and set card on each item it proposes: only the owner's answer to that card can approve those items.
 ${JSON.stringify(keyed.map(e => ({ key: e.key, ...e.x })))}`
   let r = await step(prompt, { label, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
-  const unsettled = rr => { const done = new Set(((rr && rr.resolved) || []).map(x => String(x.id))); return keyed.filter(e => !done.has(e.key)) }
-  if ((!r || !(r.cards || []).length) && unsettled(r).length) {
-    log(`${label}: no card for ${unsettled(r).length} item(s) it did not resolve; asking again`)
+  // an item is settled when the writer resolved it or a card covers it; a card that lists no covers counts for nothing
+  const unsettled = rr => {
+    const done = new Set([...((rr && rr.resolved) || []).map(x => String(x.id)), ...((rr && rr.cards) || []).flatMap(c => (c.covers || []).map(String))])
+    return keyed.filter(e => !done.has(e.key))
+  }
+  if (unsettled(r).length) {
+    log(`${label}: ${unsettled(r).length} item(s) on no card and not resolved; asking again`)
     const again = await step(`${prompt}
-AGAIN: the last pass returned no card for items it did not resolve: ${JSON.stringify(unsettled(r).map(e => e.key))}. Each needs a card, or a resolved entry quoting the line that settles it.`, { label: `${label}:again`, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
+AGAIN: the last pass left these items on no card (by covers) and did not resolve them: ${JSON.stringify(unsettled(r).map(e => e.key))}. Each needs a card, or a resolved entry quoting the line that settles it.`, { label: `${label}:again`, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
     if (again) r = again
   }
   const out = { cards: ((r && r.cards) || []).map(c => ({ ...c, stage: st })), resolved: (r && r.resolved) || [], location: r && r.location, stage: st }
-  if (!out.cards.length && unsettled(r).length) {
-    GAPS.push({ kind: 'cards', where: label, severity: 'medium', detail: `the card writer returned no card for ${unsettled(r).length} item(s); plain cards were built from the items` })
-    out.cards = unsettled(r).map(e => ({ ...fallbackCard(e.x, e.key, st), stage: st }))
+  if (unsettled(r).length) {
+    // plain cards are returned to the orchestrator only (not in cards.json, no decision pack): a high gap says so
+    GAPS.push({ kind: 'cards', where: label, severity: 'high', detail: `the card writer left ${unsettled(r).length} item(s) on no card: plain cards were built from the items and are not in ${RUN}/cards.json; add them there before sending` })
+    out.cards = [...out.cards, ...unsettled(r).map(e => ({ ...fallbackCard(e.x, e.key, st), stage: st }))]
   }
+  if (out.resolved.length) log(`${label}: the card writer settled ${out.resolved.length} item(s) itself: ${out.resolved.map(x => `${x.id} (${x.source})`).join('; ')}`)
   return out
 }
 
@@ -949,7 +958,7 @@ async function feedbackRound(it, cfg) {
   const base = passes.map(r => r.base).sort((a, b) => FB_STATUS_RANK[a] - FB_STATUS_RANK[b])[0]
   const residuals = passes.flatMap(r => [...r.gate.residuals, ...((r.after && r.after.residuals) || [])])
   const cardItems = [...(base === 'BLOCKED' ? residuals.filter(f => BLOCK_SEV.includes(f.severity)) : []), ...passes.flatMap(r => (r.after && r.after.cardItems) || [])]
-  const cards = cardItems.length ? await decisionCards(cardItems, 'feedback round residuals') : { cards: [] }
+  const cards = cardItems.length ? await decisionCards(cardItems, 'feedback round residuals', 'feedback') : { cards: [] }
   const pre = settle(base)
   const last = passes[passes.length - 1]
   const diffs = passes.map(r => `${r.RD}/diff.html`)
