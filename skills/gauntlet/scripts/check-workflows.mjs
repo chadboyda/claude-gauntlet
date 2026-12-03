@@ -235,7 +235,10 @@ else {
       calls.push({ label, key: `${prompt}\n${JSON.stringify(opts)}` })
       if (stop(label)) { halted = true; throw new Error('selftest: stop') }
       const r = respond(label, prompt, opts)
-      return r !== undefined ? r : (opts.schema ? val(opts.schema) : 'ok')
+      if (r !== undefined) return r
+      // the orchestrator wrote run-settings.json from these same args (SKILL.md): intake and the closing check read it back
+      if (['intake:history+premise', 'audit:settings'].includes(label)) return { ...val(opts.schema), settings_found: true, settings: { goal: args.goal, reading: args.reading || '', audience: args.audience || '', targets: args.targets || [], exemplars: args.exemplars || [] } }
+      return opts.schema ? val(opts.schema) : 'ok'
     }
     // a real error (not the stop) is recorded, so a broken template never passes as "a lens returned nothing"
     const errors = []
@@ -512,6 +515,72 @@ else {
       const dg = r.calls.find(c => c.label === 'gate:design:readability:r1')
       if (!dg || !/Required measures[^\n]*lint_hits/.test(dg.key)) sbad.push('owned measures: with no render-lint in the design gate, readability no longer owes lint_hits')
     }
+    // 14. Review fixes on the stable-prompt PR:
+    //   a. every measure a lens declares is still required by some lens in the same gate round (an owner that takes a
+    //      measure must report it), and ownership never strips a lens that judges another target (build plan-dates);
+    //   b. the full settings comparison is the closing call of every invocation (its prompt carries the args and
+    //      args.invocation), so a cached intake readback never raises a false gap and an edit to the file alone is caught;
+    //   c. intake must report settings_found and settings (throws otherwise), and with intake answers it must report the
+    //      answered-constraints check (a gap otherwise);
+    //   d. no answer is dropped: a feedback round applies stop answers, a full run applies feedback answers.
+    const rbad = []
+    {
+      const declared = {}
+      for (const m of dsrc.matchAll(/key: '([^']+)'[^\n]*?measures: \[([^\]]*)\]/g)) declared[m[1]] = [...new Set([...(declared[m[1]] || []), ...[...m[2].matchAll(/'([^']+)'/g)].map(x => x[1])])]
+      const reqd = key => ((/Required measures \(name, value, limit, ok, cmd\): ([^.]+)\./.exec(key) || [])[1] || '').split(',').map(x => x.trim()).filter(Boolean)
+      const r = await run({ ...DBASE, feedback: [{ note: 'selftest owner note' }] }, {
+        src: dsrc, stop: l => l.startsWith('fix:feedback'),
+        respond: (label, prompt, opts) => {
+          if (label === 'feedback:intake') return { round_dir: '/nonexistent/selftest-design/feedback/round-1', notes: [{ id: 'n1', quote: 'q', restated: 'r', aspects: ['a'], touch: ['t'] }] }
+          return limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts, /owner-rubric/.test(label) ? { score: 5 } : {}) : undefined)
+        },
+      })
+      const round = r.calls.filter(c => /^gate:feedback:[^:]+:r1$/.test(c.label))
+      const union = new Set(round.flatMap(c => reqd(c.key)))
+      const lost = round.flatMap(c => (declared[c.label.split(':')[2]] || []).filter(n => !union.has(n)).map(n => `${n} (${c.label.split(':')[2]})`))
+      if (!round.length) rbad.push('measure owners: the feedback gate never ran')
+      else if (lost.length) rbad.push(`measure owners: declared measures no lens in the feedback gate requires: ${lost.join(', ')}`)
+      const core = dsrc.slice(dsrc.indexOf('const MEASURE_OWNER'), dsrc.indexOf('function ownedNote'))
+      const scope = new Function(`${core}; return scopeMeasures`)()
+      const kept = scope({ key: 'plan-dates', measures: ['agent_dates', 'lint_hits'] }, new Set(['plan-dates', 'render-lint']))
+      if (!(kept.measures || []).includes('lint_hits')) rbad.push('measure owners: build plan-dates (PR bodies and plan docs) lost lint_hits to render-lint')
+    }
+    const toEnd = (args, over = {}) => run(args, {
+      src: dsrc,
+      respond: (label, prompt, opts) => (over[label] ? over[label](label, prompt, opts) : (limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts) : undefined))),
+    })
+    const settingsOf = x => ({ goal: DBASE.goal, reading: '', audience: '', targets: [], ...x })
+    {
+      const args = { ...DBASE, exemplars: ['selftest new exemplar'], invocation: 'selftest-1' }
+      const stale = await toEnd(args, {
+        'intake:history+premise': (l, p, o) => ({ ...val(o.schema), settings_found: true, settings: settingsOf({ exemplars: ['selftest old exemplar'] }) }),
+        'audit:settings': (l, p, o) => ({ settings_found: true, settings: settingsOf({ exemplars: ['selftest new exemplar'] }) }),
+      })
+      const gaps = (stale.result && stale.result.gaps) || []
+      if (stale.error) rbad.push(`settings: the run threw: ${stale.error.message}`)
+      else if (gaps.some(g => g.kind === 'settings')) rbad.push('settings: a cached intake readback of the old file raised a gap after the file and args were both updated')
+      const edited = await toEnd(args, { 'audit:settings': (l, p, o) => ({ settings_found: true, settings: settingsOf({ exemplars: ['selftest edited only in the file'] }) }) })
+      if (!((edited.result && edited.result.gaps) || []).some(g => g.kind === 'settings' && /exemplars/.test(g.detail))) rbad.push('settings: a file edited without the args is not caught at the end of the run')
+      const again = await toEnd({ ...args, invocation: 'selftest-2' })
+      const k1 = (stale.calls.find(c => c.label === 'audit:settings') || {}).key, k2 = (again.calls.find(c => c.label === 'audit:settings') || {}).key
+      if (!k1 || !k2 || k1 === k2) rbad.push('settings: the closing settings check does not re-run on a new invocation')
+    }
+    {
+      const r = await run(DBASE, { src: dsrc, stop: l => l.startsWith('truth:'), respond: (label, prompt, opts) => (label === 'intake:history+premise' ? { ...val(opts.schema), settings: undefined, settings_found: undefined } : undefined) })
+      if (!r.error || !/settings_found and settings are required/.test(r.error.message)) rbad.push('settings: an intake that does not report settings_found/settings did not stop the run')
+      const a = await toEnd({ ...DBASE, answers: [answer('')] }, { 'intake:history+premise': (l, p, o) => { const x = { ...val(o.schema), settings_found: true, settings: settingsOf({}), answers_applied: [{ card: 'CARD-1', applied_to: ['x'] }] }; delete x.answered_constraints_exit; return x } })
+      if (!((a.result && a.result.gaps) || []).some(g => /did not report constraints-check/.test(g.detail))) rbad.push('answers: intake applied answers without reporting the answered-constraints check, and no gap was recorded')
+    }
+    {
+      const fb = await run({ ...DBASE, feedback: [{ note: 'selftest owner note' }], answers: [answer('stop')] }, { src: dsrc, stop: l => l === 'feedback:intake' })
+      const ap = fb.calls.find(c => c.label.startsWith('answers:'))
+      if (!ap || !ap.key.includes('selftest answer text')) rbad.push('answers: a feedback round dropped an answer stamped stop')
+      const full = await run({ ...DBASE, answers: [answer('feedback')] }, { src: dsrc, stop: l => l === 'load:gate:design:r1' || l.startsWith('gate:design:'), respond: (label, prompt, opts) => limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts) : undefined) })
+      const st = full.calls.find(c => c.label === 'answers:stop')
+      if (!st || !st.key.includes('selftest answer text')) rbad.push('answers: a full run dropped an answer stamped feedback')
+    }
+    if (rbad.length) { failed++; console.log(`FAIL review self-test:\n  - ${rbad.join('\n  - ')}`) }
+    else console.log('ok   review self-test: every measure keeps an owner, settings checked fresh each run, intake reports required, no answer dropped')
     if (sbad.length) { failed++; console.log(`FAIL stable-prompt self-test:\n  - ${sbad.join('\n  - ')}`) }
     else console.log('ok   stable-prompt self-test: settings file keeps prompts stable, stop answers keep the cache, saved intake, answered constraints, owned measures')
     if (dbad.length) { failed++; console.log(`FAIL design self-test:\n  - ${dbad.join('\n  - ')}`) }
