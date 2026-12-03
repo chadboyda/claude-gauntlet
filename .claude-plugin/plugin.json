@@ -1,6 +1,6 @@
 {
   "name": "gauntlet",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "/gauntlet: route any ask (UI, copy, build, research, data, art) through one spine of intake, ground truth, divergent options, a judge panel, adversarial review, a bounded fix and re-gate loop, real-use verification and a reviewable package. Personal and company settings come from a profile file, so the plugin stays portable.",
   "license": "MIT",
   "author": {
