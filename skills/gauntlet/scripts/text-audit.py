@@ -63,13 +63,15 @@ Usage:
                                                   changed or is gone; --expect-started: exit 1 when RUN/.started
                                                   no longer gives the run start intake recorded (touch -t, or rm
                                                   and touch again)
-  text-audit.py lint FILE... [--profile P] [--audience A] [--comms] [--terms-file F] [--facts FACTS.json] [--list-terms]
+  text-audit.py lint FILE... [--profile P] [--audience A | --settings RUN-SETTINGS.json] [--comms] [--terms-file F] [--facts FACTS.json] [--list-terms]
                                                   internal notes, version talk, job times, fear words,
                                                   unrequested hedges, competitor assumptions, "Top N"
                                                   mismatches, plus the profile's bans.copy_terms,
                                                   brand.vocabulary.never and brand.culture_terms (scoped
                                                   to --audience), and comms.bans with --comms (G5, G15);
-                                                  with --facts, every unsourced calendar date is a hit too
+                                                  with --facts, every unsourced calendar date is a hit too;
+                                                  --settings reads the audience from the run's run-settings.json
+                                                  (so templates never embed it in a prompt)
   text-audit.py dates --facts FACTS.json [--backup DIR]... FILE...
                                                   calendar dates that are not sourced: agent-estimated dates
                                                   (#84, #110). A facts.json row counts only when it is in the
@@ -1732,7 +1734,16 @@ def main(argv):
         files, opts, i = [], {"terms_file": None, "profile": None, "audience": None, "comms": False, "list_terms": False, "facts": None}, 0
         while i < len(rest):
             a = rest[i]
-            if a in ("--terms-file", "--profile", "--audience", "--facts"):
+            if a == "--settings" and i + 1 < len(rest):
+                try:
+                    aud = json.loads(Path(rest[i + 1]).expanduser().read_text(encoding="utf-8")).get("audience")
+                except (OSError, ValueError, AttributeError) as e:
+                    print(f"CANNOT READ SETTINGS: {rest[i + 1]} ({e})")
+                    return 2
+                if aud and not opts["audience"]:
+                    opts["audience"] = str(aud)
+                i += 2
+            elif a in ("--terms-file", "--profile", "--audience", "--facts"):
                 opts[a[2:].replace("-", "_")], i = rest[i + 1], i + 2
             elif a in ("--comms", "--list-terms"):
                 opts[a[2:].replace("-", "_")], i = True, i + 1
