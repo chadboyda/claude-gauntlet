@@ -2,7 +2,7 @@
 """G0 and G10: every constraint from the owner's words is met, or changed with the owner's quoted OK (stdlib only).
 
 Usage:
-  constraints-check.py CONSTRAINTS.json [--ask ask.md] [--answers answers.json] [--deliverable FILE ...]
+  constraints-check.py CONSTRAINTS.json [--ask ask.md] [--answers answers.json] [--answered-only] [--deliverable FILE ...]
 
 CONSTRAINTS.json: a list (or {"constraints": [...]}) of {id, quote, kind, status, evidence?, ok_quote?, proposed_at?,
   card?, must_contain?}.
@@ -18,6 +18,11 @@ CONSTRAINTS.json: a list (or {"constraints": [...]}) of {id, quote, kind, status
                           parity_report, the path of a passing `parity-check.py elements <reference> <build> --out`
                           report; a coarse "looks the same" is not evidence
 Exit 1 when any constraint is open or unproven.
+
+--answered-only checks only the constraints a decision card the owner (or its default) has answered names: a constraint
+whose card is in answers.json, or whose id is in that card's items in cards.json (both next to CONSTRAINTS.json). The
+step that applies answers runs it, so an answered card never leaves its constraints open (the Q-8 bookkeeping gap:
+a card closed by its default, four constraints still open, every later gate counting them).
 """
 import json
 import re
@@ -35,6 +40,23 @@ def visible(path):
     return " ".join(re.sub(r"<[^>]+>", " ", raw).split()).lower()
 
 
+def _load(p, default):
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def answered_rows(rows, run_dir, answers=None):
+    got = _load(answers or run_dir / "answers.json", [])
+    got = got if isinstance(got, list) else got.get("answers", [])
+    done = {str(a.get("card")) for a in got if isinstance(a, dict) and a.get("card")}
+    cards = _load(run_dir / "cards.json", [])
+    cards = cards if isinstance(cards, list) else cards.get("cards", [])
+    named = {str(i) for c in cards if isinstance(c, dict) and str(c.get("id")) in done for i in (c.get("items") or [])}
+    return [c for c in rows if str(c.get("card")) in done or str(c.get("id")) in named]
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -42,9 +64,13 @@ def main(argv):
     if argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0
-    path, files, ask, answers, i, in_files = argv[1], [], None, None, 2, False
+    path, files, ask, answers, i, in_files, answered_only = argv[1], [], None, None, 2, False, False
     while i < len(argv):
         a = argv[i]
+        if a == "--answered-only":
+            answered_only = True
+            i += 1
+            continue
         if a in ("--ask", "--answers") and i + 1 < len(argv):
             ask, answers = (argv[i + 1], answers) if a == "--ask" else (ask, argv[i + 1])
             i += 2
@@ -58,6 +84,11 @@ def main(argv):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     rows = data if isinstance(data, list) else data.get("constraints", data.get("items", []))
     hay = " ".join(visible(f) for f in files) if files else ""
+    if answered_only:
+        rows = answered_rows(rows, run_dir, answers)
+        if not rows:
+            print("constraints: no constraint is named by an answered card")
+            return 0
     bad = 0
     for c in rows:
         st = c.get("status", "open")

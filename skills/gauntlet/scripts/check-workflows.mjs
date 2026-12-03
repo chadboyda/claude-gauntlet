@@ -445,6 +445,75 @@ else {
       const apply = r.calls.find(c => c.label === 'feedback:apply')
       if (!apply || !/REQUIRED SKILLS[^\n]*measure =/.test(apply.key)) dbad.push('feedback apply: the apply step does not owe the measure role')
     }
+    // 13. Stable prompts and owned measures (second audit PR):
+    //   a. the run context lives in run-settings.json: changing reading, audience, targets or exemplars leaves every
+    //      prompt unchanged, so a resume replays the whole run;
+    //   b. copy and research apply blocking-residual answers at a "stop" stage just before the main gate;
+    //   c. a feedback round re-uses the saved intake (no second history pass), and a missing settings file stops it;
+    //   d. the step that applies answers proves the constraints its cards name are settled, and a failure is a gap;
+    //   e. one owning lens per shared measure: with render-lint in the gate, readability drops lint_hits, and other
+    //      lenses are told not to re-run the owned tools.
+    const sbad = []
+    {
+      const stopAt = l => l === 'load:gate:domain:r1' || l.startsWith('gate:domain:')
+      const a = await run(DBASE, { src: dsrc, stop: stopAt })
+      const b = await run({ ...DBASE, reading: 'selftest reading', audience: 'selftest audience', targets: ['https://selftest.example/page'], exemplars: ['selftest exemplar'] }, { src: dsrc, stop: stopAt })
+      const k = b.calls.findIndex((c, i) => !a.calls[i] || c.key !== a.calls[i].key)
+      if (a.calls.length < 5) sbad.push(`stable prompts: the run stopped after ${a.calls.length} call(s)`)
+      else if (k >= 0 || a.calls.length !== b.calls.length) sbad.push(`stable prompts: changing the run context changed call ${k + 1} (${(b.calls[k] || {}).label}), so a resume would re-run it`)
+    }
+    for (const [file, name] of [['copy-gauntlet.js', 'copy'], ['research-gauntlet.js', 'plan']]) {
+      const src2 = readFileSync(join(dir, file), 'utf8').replace(/^export const meta =/, 'const meta =')
+      const stopAt = l => l === `load:gate:${name}:r1` || l.startsWith(`gate:${name}:`)
+      const base2 = { goal: 'selftest goal', runDir: '/nonexistent/selftest-' + name, quiet: true, variants: 2 }
+      const plain = await run(base2, { src: src2, stop: stopAt })
+      const withAns = await run({ ...base2, answers: [answer('stop')] }, { src: src2, stop: stopAt })
+      const at = withAns.calls.findIndex(c => c.label === 'answers:stop')
+      if (withAns.error) sbad.push(`${file} stop answers: the run threw: ${withAns.error.message}`)
+      else if (at < 0) sbad.push(`${file} stop answers: no answers:stop step ran before the ${name} gate`)
+      else {
+        const k = withAns.calls.slice(0, at).findIndex((c, i) => !plain.calls[i] || c.key !== plain.calls[i].key)
+        if (k >= 0) sbad.push(`${file} stop answers: adding one answer changed call ${k + 1} (${withAns.calls[k].label}) before the stop stage`)
+        if (at < 4) sbad.push(`${file} stop answers: answers:stop ran at call ${at + 1}, before the drafting steps`)
+      }
+    }
+    const saved = { found: true, intake: { restatement: 'selftest saved intake', ambiguity: { blocking: false, question: '' }, surfaces: [], channels: [], handoffs: [] }, settings_found: true, settings: { goal: DBASE.goal }, baseline_rows: 1, baseline_sha256: 'a'.repeat(64), intake_manifest_rows: 0, intake_manifest_sha256: 'b'.repeat(64), started_at: '2026-01-01T00:00:00.000000+00:00', answers_applied: [] }
+    {
+      const r = await run({ ...DBASE, feedback: [{ note: 'selftest owner note' }] }, {
+        src: dsrc, stop: l => l.startsWith('fix:feedback'),
+        respond: (label, prompt, opts) => {
+          if (label === 'intake:saved') return saved
+          if (label === 'feedback:intake') return { round_dir: '/nonexistent/selftest-design/feedback/round-1', notes: [{ id: 'n1', quote: 'selftest owner note', restated: 'r', aspects: ['a'], touch: ['t'] }] }
+          return limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts, /owner-rubric/.test(label) ? { score: 5 } : {}) : undefined)
+        },
+      })
+      if (r.error) sbad.push(`saved intake: the run threw: ${r.error.message}`)
+      if (!r.calls.some(c => c.label === 'intake:saved')) sbad.push('saved intake: a feedback round did not read the saved intake')
+      if (r.calls.some(c => c.label === 'intake:history+premise')) sbad.push('saved intake: a feedback round redid the history pass')
+      const rd = r.calls.find(c => c.label === 'gate:feedback:readability:r1')
+      const rl = r.calls.find(c => c.label === 'gate:feedback:owner-rubric:r1')
+      if (!rd || /Required measures[^\n]*lint_hits/.test(rd.key)) sbad.push('owned measures: with render-lint in the gate, readability still owes lint_hits')
+      if (!rl || !rl.key.includes('OWNED MEASURES') || !/readability measures word counts/.test(rl.key)) sbad.push('owned measures: owner-rubric is not told which lens owns the shared measures')
+      const missing = await run({ ...DBASE, feedback: [{ note: 'selftest owner note' }] }, { src: dsrc, stop: l => l.startsWith('feedback:'), respond: label => (label === 'intake:saved' ? { ...saved, settings_found: false } : undefined) })
+      if (!missing.error || !/run-settings\.json is missing/.test(missing.error.message)) sbad.push('settings: a missing run-settings.json did not stop the run')
+    }
+    {
+      const r = await run({ ...DBASE, answers: [answer('stop')] }, {
+        src: dsrc, stop: l => l === 'package',
+        respond: (label, prompt, opts) => {
+          if (label === 'answers:stop') return { ...val(opts.schema), answered_constraints_exit: 1, answered_constraints_open: ['c-selftest'] }
+          return limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts) : undefined)
+        },
+      })
+      const ap = r.calls.find(c => c.label === 'answers:stop')
+      const pk = r.calls.find(c => c.label === 'package')
+      if (!ap || !ap.key.includes('constraints-check.py') || !ap.key.includes('--answered-only')) sbad.push('answered constraints: the answers step does not run constraints-check.py --answered-only')
+      if (!pk || !pk.key.includes('an answered card left constraint(s) open: c-selftest')) sbad.push('answered constraints: an answered card that left a constraint open is not a gap')
+      const dg = r.calls.find(c => c.label === 'gate:design:readability:r1')
+      if (!dg || !/Required measures[^\n]*lint_hits/.test(dg.key)) sbad.push('owned measures: with no render-lint in the design gate, readability no longer owes lint_hits')
+    }
+    if (sbad.length) { failed++; console.log(`FAIL stable-prompt self-test:\n  - ${sbad.join('\n  - ')}`) }
+    else console.log('ok   stable-prompt self-test: settings file keeps prompts stable, stop answers keep the cache, saved intake, answered constraints, owned measures')
     if (dbad.length) { failed++; console.log(`FAIL design self-test:\n  - ${dbad.join('\n  - ')}`) }
     else console.log('ok   design self-test: proof repair, stuck checks go to the owner, frame answers keep the cache, feedback preview lands early')
   }
