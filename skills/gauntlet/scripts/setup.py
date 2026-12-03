@@ -164,10 +164,12 @@ def _installed_name(skill, installed):
     return ""
 
 
-def _keyword_match(role, spec, installed, taken):
+def _keyword_match(role, spec, installed, taken, registry_plugins=()):
     best, best_score = "", 0
     for name, desc in installed.items():
-        if name.startswith("gauntlet:") or name in taken:
+        # a registry plugin's skills fill only the roles the registry names them for (intent:measure is a UX-metrics
+        # skill, not grid measurement), so they never win a keyword match
+        if name.startswith("gauntlet:") or name in taken or name.split(":")[0] in registry_plugins and ":" in name:
             continue
         short = name.split(":")[-1].lower()
         name_hits = sum(1 for k in spec.get("match", []) if k.lower() in short)
@@ -184,6 +186,7 @@ def match(installed, profile_skills=None, registry=None):
     reg = registry or load_registry()
     prof = profile_skills or {}
     builtins = set(reg.get("claude_code_builtins", []))
+    reg_plugins = {o["plugin"] for sp in reg["roles"].values() for o in sp.get("options", []) if o.get("plugin")}
     out, taken = {}, set()
     for role, spec in reg["roles"].items():
         val = prof.get(role)
@@ -195,7 +198,7 @@ def match(installed, profile_skills=None, registry=None):
         if hit:
             out[role] = {"skill": hit, "how": "registry"}
         else:
-            kw = _keyword_match(role, spec, installed, taken)
+            kw = _keyword_match(role, spec, installed, taken, reg_plugins)
             fb = spec.get("fallback") or ""
             if kw and kw not in builtins:
                 out[role] = {"skill": kw, "how": "match"}
@@ -501,7 +504,7 @@ def self_test():
         check("plan lists each plugin once", len(keys) == len(steps))
         # installed plugins and loose skills are found and matched
         root = Path(t) / ".claude"
-        for plug, skills in (("intent", ["intent", "evaluate", "include"]), ("marketing-skills", ["copywriting", "cro"])):
+        for plug, skills in (("intent", ["intent", "evaluate", "include", "measure"]), ("marketing-skills", ["copywriting", "cro"])):
             for s in skills:
                 d = root / f"plugins/cache/x/{plug}/1/skills/{s}"
                 d.mkdir(parents=True)
@@ -521,6 +524,7 @@ def self_test():
         m = match(installed, {"voice": "my-voice", "craft": "<design critique skill>"}, reg)
         check("registry option found in an installed plugin", m["intent"] == {"skill": "intent:intent", "how": "registry"})
         check("registry option for copy found", m["copy"]["skill"] == "marketing-skills:copywriting")
+        check("a registry plugin's other skills never keyword-match a role", m["measure"]["how"] == "basic")
         check("keyword match finds a loose humanize skill", m["humanize"] == {"skill": "my-humanizer", "how": "match"})
         check("a profile value is kept, and flagged when not installed", m["voice"]["how"] == "profile" and "not found" in m["voice"].get("note", ""))
         check("a <placeholder> profile value counts as unmapped", m["craft"]["how"] == "basic")
