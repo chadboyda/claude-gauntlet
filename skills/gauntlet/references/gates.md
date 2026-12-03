@@ -51,7 +51,7 @@ Every skill a phase requires appears in `skills.json` with what it changed and p
 | `decisions` | the decision pack location |
 | `diverge` | the sheet or option list it produced |
 
-- A missing skill or missing proof reruns the phase. In the templates this is mechanical: `step()` checks each declared role's typed proof fields (for example `voice` needs `voice_key`, samples in the right register within the cap, and every `voice.must_run` step in `steps_run`; `measure` needs `count_before` and `count_after`; `review` needs a `findings` count), reruns the step once, and records a high process gap if proof is still missing. Any high gap makes the run `BLOCKED`.
+- A missing skill or missing proof reruns the phase. In the templates this is mechanical: `step()` checks each declared role's typed proof fields (for example `voice` needs `voice_key`, samples in the right register within the cap, and every `voice.must_run` step in `steps_run`; `measure` needs `count_before` and `count_after`; `review` needs a `findings` count), repairs the proof once, and records a high process gap if proof is still missing. The repair runs on the step's own output: it invokes only the skills with missing proof on the work already made and returns the same result with full proof; it never rebuilds the work (a step that returned nothing is re-run whole). Any high gap makes the run `BLOCKED`.
 - Optional roles (`brand_voice`, `design_system`, `chart_post`, `market_research`, `plugin_review`) count only when the profile maps them; then they are required like any other.
 - Running a skill is not a pass: a skill counts only when its output passes a critic with blocking criteria.
 - Answer "did you run X?" from `skills.json`.
