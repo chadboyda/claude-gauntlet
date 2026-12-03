@@ -586,10 +586,11 @@ Raise NEW findings only with evidence (file:line, PNG path, log line or quote), 
       const l = lenses[i]
       ;(v.findings || []).forEach(f => fresh.push({ ...f, id: `${l.key}-r${round}-${f.id}`, lens: l.key, round, status: 'open' }))
       // a missing required field or a failed hard measure is a finding, not a note. It keeps one id across rounds, so
-      // a check that still fails is the same finding, not a new one each round. A measure that a fix round did not move
-      // at all is stuck: it goes to the owner (deferred, still blocking PASS) instead of buying another fix round and
-      // full panel (2026-12-03: words_total 3588 -> 3720 and off_palette 705 -> 796 under a touch-list that forbade
-      // the cuts). A check that passes again is fixed, checked mechanically.
+      // a check that still fails is the same finding, not a new one each round. A measure that two fix rounds did not
+      // move at all is stuck: it goes to the owner (deferred, still blocking PASS) instead of buying another fix round
+      // and full panel (2026-12-03: words_total 3588 -> 3720 and off_palette 705 -> 796 under a touch-list that forbade
+      // the cuts; one try is too few: phone_screens 49 -> 49 passed on the second). A check that passes again is fixed,
+      // checked mechanically.
       const failing = new Set()
       lensChecks(l, v).forEach(c => {
         const id = `${l.key}-req-${c.key}`
@@ -602,7 +603,7 @@ Raise NEW findings only with evidence (file:line, PNG path, log line or quote), 
         old.evidence = `lens ${l.key} round ${round}`
         old.verified_by = `${l.key}:r${round}`
         if (old.status !== 'deferred') {
-          if (numeric && !moved && old.tries > 0) { old.status = 'deferred'; old.stuck = true; old.note = `stuck: ${old.tries} fix round(s) did not move it (${old.value} -> ${c.value}); it needs the owner's call or a different approach` }
+          if (numeric && !moved && old.tries >= 2) { old.status = 'deferred'; old.stuck = true; old.note = `stuck: ${old.tries} fix round(s) did not move it (${old.value} -> ${c.value}); it needs the owner's call or a different approach` }
           else { old.status = 'open'; old.note = numeric ? `${old.value} -> ${c.value}, still failing` : (old.note || '') }
         }
         old.value = c.value

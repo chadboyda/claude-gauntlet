@@ -348,8 +348,8 @@ else {
   // 12. Design self-test (token waste, 2026-12-03 audit), under the same mock runtime:
   //   a. G1 proof repair: a step whose skill proof is missing is repaired on its own output (label :proof, the earlier
   //      result in the prompt, "Do NOT redo"), never rebuilt from scratch with a :rerun.
-  //   b. a hard check that a fix round does not move is stuck: it goes to the owner (deferred, still blocking) and the
-  //      gate stops instead of buying another fix round and full panel.
+  //   b. a failing hard check is one finding across rounds (not a new one per round), and when two fix rounds do not
+  //      move it, it is stuck: it goes to the owner (deferred, still blocking) and the gate stops before round 4.
   //   c. answers to the domain-model cards (stage "frame") keep intake and ground truth cached.
   //   d. a feedback round sends its preview as soon as the safety lenses pass, before the fixer's next round, and its
   //      apply step owes measure, so the audit never remedies it.
@@ -374,15 +374,15 @@ else {
       else if (!last.key.includes('Do NOT redo') || !last.key.includes('selftest brief written')) dbad.push('proof repair: the repair prompt does not carry the earlier result or still asks for a rebuild')
     }
     {
-      const r = await run(DBASE, {
+      const r = await run({ ...DBASE, maxRounds: 4 }, {
         src: dsrc, stop: l => l === 'load:gate:verify:r1' || l.startsWith('gate:verify:'),
         respond: (label, prompt, opts) => limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts, /^gate:design:readability:/.test(label) ? { measures: { lint_hits: 5 } } : {}) : undefined),
       })
       const rounds = new Set(r.calls.map(c => (/^gate:design:readability:r(\d)$/.exec(c.label) || [])[1]).filter(Boolean))
       if (r.error) dbad.push(`stuck check: the run threw: ${r.error.message}`)
-      if (rounds.size !== 2) dbad.push(`stuck check: the design gate ran ${rounds.size} round(s) on a check no fix moved (want 2: find it, then see it did not move)`)
+      if (rounds.size !== 3) dbad.push(`stuck check: the design gate ran ${rounds.size} round(s) of 4 on a check no fix moved (want 3: find it, then two fix rounds that did not move it)`)
       if (!r.logs.some(m => /stuck checks to the owner: measure-lint_hits/.test(m))) dbad.push('stuck check: the unmoved lint_hits check was not handed to the owner')
-      if (!r.logs.some(m => /design: BLOCKED \(owner\)/.test(m))) dbad.push('stuck check: the design gate did not stop for the owner')
+      if (!r.logs.some(m => /^design: BLOCKED .*found 1 = fixed 0 \+ refuted 0 \+ deferred 1 \+ open 0/.test(m))) dbad.push('stuck check: the same failing check was not one deferred finding across rounds: ' + r.logs.filter(m => /^design: /.test(m)).join(' / '))
     }
     {
       const stopAt = l => l === 'load:gate:domain:r1' || l.startsWith('gate:domain:')
