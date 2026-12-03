@@ -168,7 +168,7 @@ ${RULES}`
 // live call after a resume picks up any block added meanwhile, and steerGate() re-checks fresh before packaging.
 let STEER_NOTES = `${RUN}/notes.json`   // a feedback round points this at its own feedback/round-<N>/notes.json
 const STEER_CMD = `python3 ${TOOLS}/steer.py`
-const steerPreamble = label => `OWNER STEERING (first, in every step; steer files are the one exception to read-only): run ${STEER_CMD} pending ${RUN} --agent "${label}" --notes ${STEER_NOTES} and do what it prints before you start. Any block it lists is owner feedback with the same weight as the feedback notes and the original ask.
+const steerPreamble = label => `OWNER STEERING (first, in every step; steer files are the one exception to read-only): run ${STEER_CMD} pending ${RUN} --agent "${label}" --notes ${STEER_NOTES} and do what it prints before you start; if it exits non-zero, fix what it names first and never skip it. Any block it lists is owner feedback with the same weight as the feedback notes and the original ask.
 `
 function steered(prompt, opts) { return agent(steerPreamble((opts && opts.label) || 'step') + prompt, opts) }
 
@@ -868,15 +868,18 @@ let LAST_PKG = null      // the last package call, so the G1 fix loop can repack
 // Steer gate: nothing is packaged while an owner steer block is unfiled, unacknowledged or unapplied. The check carries
 // args.invocation so it runs fresh on every invocation instead of replaying an old "clean" from the resume cache; a
 // block it finds open gets one fix pass, and a block still open after that is a high gap (never a PASS).
-const STEERCHK = { type: 'object', properties: { exit_code: { type: 'number' }, missing: { type: 'array', items: { type: 'object', properties: { block: { type: 'string' }, id: { type: 'string' }, problems: { type: 'array', items: { type: 'string' } } }, required: ['block', 'problems'] } } }, required: ['exit_code', 'missing'] }
+const STEERCHK = { type: 'object', properties: { exit_code: { type: 'number' }, missing: { type: 'array', items: { type: 'object', properties: { block: { type: ['string', 'null'] }, id: { type: ['string', 'null'] }, quote: { type: 'string' }, problems: { type: 'array', items: { type: 'string' } } }, required: ['block', 'problems'] } } }, required: ['exit_code', 'missing'] }
 const steerCheck = tag => steered(`STEER CHECK (read-only apart from the steering above). Invocation ${JSON.stringify(A.invocation || '')}. Run ${STEER_CMD} check ${RUN} and return its exit code as exit_code and its "missing" list as missing, exactly as printed.`, { label: `steer:check${tag}`, phase: 'Package', schema: STEERCHK, effort: 'low' })
+// a check that returned nothing, a non-zero exit or any missing entry is open: never read as clean
+const steerOpen = c => !c || c.exit_code !== 0 || (c.missing || []).length > 0
 async function steerGate() {
+  if (!A.invocation) log('no args.invocation: the steer check replays from cache on a resume with unchanged args, so a block added while the run was stopped is not seen (pass the call time as invocation)')
   let chk = await steerCheck('')
-  if (!chk || chk.exit_code === 0) return
+  if (!steerOpen(chk)) return
   await step(`${CTX}
-STEER FIX PASS. These owner steer blocks are not fully applied yet: ${JSON.stringify(chk.missing)}. For each: file it if it is not filed (the steering step above), apply its touch items to the deliverable and nothing else, re-shoot and open every image the change affects, add a before/after for it to the current feedback round's diff.html when this is a feedback round, then run ${STEER_CMD} done ${RUN} --block "<its at>" --agent "steer:fix" --evidence "<what changed, where>". Return a short summary per block.`, { label: 'steer:fix', phase: 'Package' })
+STEER FIX PASS. These owner steer blocks are not fully applied yet: ${chk ? JSON.stringify(chk.missing) : `unknown (the steer check returned nothing): run ${STEER_CMD} check ${RUN} to list them`}. For each: file it if it is not filed (the steering step above), apply its touch items to the deliverable and nothing else, re-shoot and open every image the change affects, add a before/after for it to the current feedback round's diff.html when this is a feedback round, then run ${STEER_CMD} done ${RUN} --block "<its at>" --agent "steer:fix" --evidence "<what changed, where>". Return a short summary per block.`, { label: 'steer:fix', phase: 'Package' })
   chk = await steerCheck(':again')
-  if (!chk || chk.exit_code !== 0) GAPS.push({ kind: 'steer', where: 'package', severity: 'high', detail: `owner steer block(s) not applied before delivery: ${JSON.stringify((chk && chk.missing) || 'the steer check returned nothing')}` })
+  if (steerOpen(chk)) GAPS.push({ kind: 'steer', where: 'package', severity: 'high', detail: `owner steer block(s) not applied before delivery: ${JSON.stringify((chk && chk.missing) || 'the steer check returned nothing')}` })
 }
 async function packageRun(data, extra) {
   phase('Package')
@@ -1104,7 +1107,9 @@ Edit nothing else. Return round_dir and the notes.`, { label: `feedback:intake${
   if (!fb || !fb.notes || !fb.notes.length) throw new Error('gauntlet: feedback intake returned no notes; nothing changed')
   if (fb.notes.length < notes.length) GAPS.push({ kind: 'feedback', where: `intake${tag}`, severity: 'high', detail: `${notes.length} notes given, ${fb.notes.length} restated` })
   const RD = fb.round_dir
-  STEER_NOTES = `${RD}/notes.json`
+  const fbDir = `${RUN}/feedback/`, rd = String(RD).replace(/\/$/, '')
+  if (rd.startsWith(fbDir) && /^round-\d+$/.test(rd.slice(fbDir.length))) STEER_NOTES = `${rd}/notes.json`
+  else GAPS.push({ kind: 'steer', where: `feedback${tag}`, severity: 'high', detail: `the feedback round folder ${RD} is not ${RUN}/feedback/round-<N>, so steers this round are filed in ${STEER_NOTES}` })
   log(`feedback round in ${RD}: ${fb.notes.map(n => `${n.id}: ${n.restated}`).join(' | ')}`)
   await step(`${CTX}
 FEEDBACK PASS. Apply every note in ${RD}/notes.json in ONE complete pass (never a series of micro-edits). For each note change ONLY its touch items; everything else stays exactly as it is, including anything the owner praised (protected content in ${RUN}/brief.md) and every constraint in ${RUN}/constraints.json. Fix the criticized aspect; never remove a liked element, change a promise or rewrite a section the note did not name.

@@ -23,10 +23,10 @@
 //     keeps its own skill, and a "<placeholder>" value counts as unmapped.
 // 11. Build self-test under a mock runtime: an owner answer keeps the resume cache for every step before its stage,
 //     fixable spec findings never end the run at spec, and an owner finding always gets a decision card.
-// 15. Steering self-test: every agent prompt opens with the steer.md preamble, the steer gate runs fresh before packaging
-//     and never lets an open owner steer block reach a PASS, and steer.py files each block once (see the block below).
 //  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
 //     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
+// 15. Steering: no agent() call bypasses steered(); every agent prompt opens with the steer.md preamble; the steer gate
+//     runs fresh before packaging and never lets an open owner steer block reach a PASS; steer.py --self-test passes.
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -596,7 +596,7 @@ else {
   //   b. a feedback round points the preamble at its own round's notes.json, and the auditor counts steered items in scope;
   //   c. the steer check runs before the package step, fresh on each invocation, without changing any earlier prompt;
   //   d. an open block gets one fix pass, and a block still open after it is a high gap, never a PASS;
-  //   e. steer.py --self-test: add, fold once under a lock with the next id, acknowledge, done, check.
+  //   e. steer.py --self-test: add, fold once (parallel folds included) with the next id, acknowledge, done, check.
   {
     const tbad = []
     const PRE = 'OWNER STEERING ('
@@ -620,6 +620,12 @@ else {
       const ap = r.calls.find(c => c.label === 'feedback:apply'), au = r.calls.find(c => c.label === 'gate:feedback:feedback-notes:r1')
       if (!ap || !ap.key.includes(`--notes ${RD}/notes.json`)) tbad.push('feedback round: the apply step is not pointed at the round\'s own notes.json')
       if (!au || !/steered notes[^\n]*are in scope/.test(au.key)) tbad.push('feedback auditor: steered touch items are not counted as in scope')
+      const odd = await run({ ...DB, feedback: [{ note: 'selftest owner note' }] }, {
+        src: dsrc, stop: l => l === 'feedback:apply',
+        respond: (label, prompt, opts) => (label === 'feedback:intake' ? { round_dir: '/nonexistent/selftest-steer/feedback/r3', notes: [{ id: 'n1', quote: 'q', restated: 'r', aspects: ['a'], touch: ['t'] }] } : undefined),
+      })
+      const oddApply = odd.calls.find(c => c.label === 'feedback:apply')
+      if (!oddApply || oddApply.key.includes('--notes /nonexistent/selftest-steer/feedback/r3/notes.json')) tbad.push('feedback round: a round folder check never reads became the steer notes path')
     }
     {
       const toEnd = (args, over = {}) => run(args, { src: dsrc, respond: (label, prompt, opts) => (over[label] ? over[label](label, prompt, opts) : gatePass(label, prompt, opts)) })
@@ -641,6 +647,12 @@ else {
       const stuck = await toEnd(DB, { 'steer:check': () => open, 'steer:check:again': () => open })
       if (!((stuck.result && stuck.result.gaps) || []).some(g => g.kind === 'steer' && g.severity === 'high')) tbad.push('steer gate: a block still open after the fix pass is not a high gap')
       if (stuck.result && ['PASS', 'PASS_WITH_RESIDUALS'].includes(stuck.result.status)) tbad.push(`steer gate: delivered ${stuck.result.status} with a steer block open`)
+      const fixes = stuck.calls.filter(c => c.label === 'steer:fix').length, gates = stuck.calls.filter(c => c.label === 'steer:check').length
+      if (!gates || fixes !== gates) tbad.push(`steer gate: ${fixes} fix pass(es) over ${gates} gate run(s); want exactly one per gate run`)
+      const blank = await toEnd(DB, { 'steer:check': () => null, 'steer:check:again': () => null })
+      if (!blank.calls.some(c => c.label === 'steer:fix') || !((blank.result && blank.result.gaps) || []).some(g => g.kind === 'steer' && g.severity === 'high')) tbad.push('steer gate: a steer check that returned nothing passed as clean')
+      const quiet = await toEnd(DB, { 'steer:check': () => ({ exit_code: 0, missing: [{ block: null, problems: ['unreadable steer or ack text'] }] }) })
+      if (!quiet.calls.some(c => c.label === 'steer:fix')) tbad.push('steer gate: exit 0 with a missing entry passed as clean')
     }
     try { execFileSync('python3', [join(here, 'steer.py'), '--self-test'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }
     catch (e) { tbad.push(`steer.py --self-test: ${String(e.stdout || e.message).trim().split('\n').filter(l => /^FAIL|self-test/.test(l)).join('; ')}`) }

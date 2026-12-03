@@ -34,24 +34,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from owner_quote import HEADER  # noqa: E402  (the one block-header grammar shared with ask.md)
 
 BRIEF_SECTION = "## Steered touch items"
+STEERISH = re.compile(r"^\s*#{1,6}\s*steer\b", re.I)   # anything that looks like a steer header, well-formed or not
 SELF = f"python3 {Path(__file__).resolve()}"
 
 
-def blocks(run):
-    """Every steer block in steer.md, in file order: {at, who, quote}."""
+def parse(run):
+    """(blocks, unparsed) from steer.md. blocks: {at, who, quote} in file order. unparsed: text that would otherwise be
+    lost (a header steer.py cannot read, text before the first header); check fails on it, so no note goes missing."""
     path = Path(run) / "steer.md"
     if not path.exists():
-        return []
-    out, cur = [], None
-    for line in path.read_text(encoding="utf-8").splitlines():
+        return [], []
+    out, bad, cur = [], [], None
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         m = HEADER.match(line)
-        if m:
-            cur = {"at": m.group("at"), "who": m.group("who").strip(), "lines": []} if m.group("kind").strip() == "steer" else None
-            if cur:
-                out.append(cur)
+        if m and m.group("kind").strip() == "steer":
+            cur = {"at": m.group("at"), "who": m.group("who").strip(), "lines": []}
+            out.append(cur)
+        elif m or STEERISH.match(line):
+            bad.append(f"steer.md line {n}: a header steer.py cannot read: {line.strip()}")
+            cur = None
         elif cur is not None:
             cur["lines"].append(line)
-    return [{"at": b["at"], "who": b["who"], "quote": "\n".join(b["lines"]).strip()} for b in out]
+        elif line.strip():
+            bad.append(f"steer.md line {n}: text outside any steer block: {line.strip()}")
+    return [{"at": b["at"], "who": b["who"], "quote": "\n".join(b["lines"]).strip()} for b in out], bad
+
+
+def blocks(run):
+    return parse(run)[0]
 
 
 def notes_files(run):
@@ -62,8 +72,14 @@ def notes_files(run):
 def load_notes(path):
     """(container as stored, its notes list): notes.json is a list or {"notes": [...]}."""
     path = Path(path)
-    data = json.loads(path.read_text(encoding="utf-8") or "[]") if path.exists() else []
-    return data, (data.get("notes", []) if isinstance(data, dict) else data)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8") or "[]") if path.exists() else []
+    except json.JSONDecodeError as e:
+        sys.exit(f"steer.py: {path} is not valid JSON ({e}); fix it before going on")
+    notes = data.get("notes", []) if isinstance(data, dict) else data
+    if not isinstance(notes, list):
+        sys.exit(f"steer.py: {path} holds no notes list; fix it before going on")
+    return data, notes
 
 
 def save_notes(path, data, notes):
@@ -71,10 +87,13 @@ def save_notes(path, data, notes):
         data["notes"] = notes
     else:
         data = notes
-    fd, tmp = tempfile.mkstemp(dir=Path(path).parent, prefix=".notes-", suffix=".json")
+    write_atomic(path, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+
+
+def write_atomic(path, text):
+    fd, tmp = tempfile.mkstemp(dir=Path(path).parent, prefix=".steer-", suffix=".tmp")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1, ensure_ascii=False)
-        f.write("\n")
+        f.write(text)
     os.replace(tmp, path)
 
 
@@ -88,15 +107,29 @@ def filed(run):
     return out
 
 
-def acks(run):
+def read_acks(run):
+    """(acknowledgements, problems): a line that is not a JSON object is reported, never silently dropped."""
     path = Path(run) / "steer-ack.jsonl"
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+    out, bad = [], []
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines() if path.exists() else [], 1):
         try:
-            out.append(json.loads(line))
+            x = json.loads(line)
         except json.JSONDecodeError:
-            continue
-    return out
+            x = None
+        if isinstance(x, dict):
+            out.append(x)
+        elif line.strip():
+            bad.append(f"steer-ack.jsonl line {n} is not a JSON object")
+    return out, bad
+
+
+def acks(run):
+    return read_acks(run)[0]
+
+
+def notes_path_ok(run, path):
+    rel = os.path.relpath(Path(path).resolve(), Path(run).resolve())
+    return rel == "notes.json" or re.fullmatch(r"feedback/round-\d+/notes\.json", rel) is not None
 
 
 def round_of(path):
@@ -138,7 +171,7 @@ def add_to_brief(run, lines):
     rows = text.splitlines()
     if BRIEF_SECTION not in rows:
         sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
-        path.write_text(f"{text}{sep}{BRIEF_SECTION}\n\n" + "".join(f"{x}\n" for x in lines), encoding="utf-8")
+        write_atomic(path, f"{text}{sep}{BRIEF_SECTION}\n\n" + "".join(f"{x}\n" for x in lines))
         return
     i = rows.index(BRIEF_SECTION) + 1
     while i < len(rows) and not rows[i].startswith("## "):
@@ -146,7 +179,7 @@ def add_to_brief(run, lines):
     while i > 0 and not rows[i - 1].strip():
         i -= 1
     rows[i:i] = lines
-    path.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    write_atomic(path, "\n".join(rows) + "\n")
 
 
 def cmd_add(a):
@@ -156,6 +189,8 @@ def cmd_add(a):
     note = (sys.stdin.read() if a.note == "-" else a.note).strip()
     if not note:
         sys.exit("steer.py: the note is empty")
+    if not a.who.strip() or "|" in a.who or "\n" in a.who:
+        sys.exit('steer.py: --who must be one line with no "|", e.g. owner or stakeholder (Ann, PM)')
     if any(HEADER.match(line) for line in note.splitlines()):
         sys.exit('steer.py: a line of the note looks like a block header ("## <kind> | <who> | <time>"); indent it and retry')
     at = datetime.fromisoformat(a.at) if a.at else datetime.now().astimezone().replace(microsecond=0)
@@ -167,15 +202,23 @@ def cmd_add(a):
             at += timedelta(seconds=1)
         stamp = at.isoformat()
         append(run / "steer.md", f"\n## steer | {a.who} | {stamp}\n\n{note}\n")
-        if (run / "ask.md").exists():
+        if not any(b["at"] == stamp and b["quote"] == note for b in blocks(run)):
+            sys.exit(f"steer.py: wrote the note but cannot read it back from {run / 'steer.md'}; check that file")
+        mirrored = (run / "ask.md").exists()
+        if mirrored:
             append(run / "ask.md", f"\n## steer | {a.who} | {stamp} | steer.md\n\n{note}\n")
-    print(json.dumps({"block": stamp, "who": a.who, "steer": str(run / "steer.md")}))
+        else:
+            print(f"steer.py: warning: {run / 'ask.md'} does not exist yet, so the note is only in steer.md", file=sys.stderr)
+    print(json.dumps({"block": stamp, "who": a.who, "steer": str(run / "steer.md"), "mirrored_to_ask": mirrored}))
 
 
 def cmd_pending(a):
     seen = {x.get("block") for x in acks(a.run) if x.get("agent") == a.agent}
     done = filed(a.run)
     open_ = [{**b, "note_id": done[b["at"]][1].get("id") if b["at"] in done else None} for b in blocks(a.run) if b["at"] not in seen]
+    unparsed = parse(a.run)[1]
+    if unparsed:
+        print("steer.md holds owner text steer.py cannot read. Treat each line as owner feedback, and report it so the orchestrator re-adds it with steer.py:\n" + "\n".join(unparsed))
     if not open_:
         print("No new owner steer blocks. Go on with the step.")
         return
@@ -190,7 +233,9 @@ Never edit steer.md or steer-ack.jsonl by hand.""")
 
 
 def cmd_fold(a):
-    run = Path(a.run)
+    run, path = Path(a.run), Path(a.notes)
+    if not notes_path_ok(run, path):
+        sys.exit(f"steer.py: --notes must be {run / 'notes.json'} or {run / 'feedback'}/round-<N>/notes.json (check reads only those), not {path}")
     with locked(run):
         block = next((b for b in blocks(run) if b["at"] == a.block), None)
         if not block:
@@ -200,9 +245,8 @@ def cmd_fold(a):
             ack(run, a.block, hit[0], a.agent)
             print(json.dumps({"block": a.block, "id": hit[1].get("id"), "folded": False, "acknowledged": True}))
             return
-        if not a.restated or not a.touch:
-            sys.exit("steer.py: a block filed for the first time needs --restated and at least one --touch")
-        path = Path(a.notes)
+        if not (a.restated or "").strip() or not [t for t in a.touch or [] if t.strip()] or not [x for x in a.aspect or [] if x.strip()]:
+            sys.exit("steer.py: a block filed for the first time needs --restated, at least one --aspect and at least one --touch, none blank")
         path.parent.mkdir(parents=True, exist_ok=True)
         data, notes = load_notes(path)
         nid = next_id(path, notes)
@@ -220,13 +264,18 @@ def cmd_done(a):
         hit = filed(run).get(a.block)
         if not hit:
             sys.exit(f"steer.py: block {a.block} is not filed in any notes.json yet; fold it first")
+        if not a.evidence.strip():
+            sys.exit("steer.py: --evidence must say what changed and where")
         ack(run, a.block, hit[0], a.agent, applied=True, evidence=a.evidence)
     print(json.dumps({"block": a.block, "id": hit[1].get("id"), "applied": True}))
 
 
 def cmd_check(a):
-    bs, done, log = blocks(a.run), filed(a.run), acks(a.run)
-    missing = []
+    if not Path(a.run).is_dir():
+        print(f"steer.py: no run folder at {a.run}", file=sys.stderr)
+        return 2
+    (bs, unparsed), done, (log, bad_acks) = parse(a.run), filed(a.run), read_acks(a.run)
+    missing = [{"block": None, "id": None, "quote": p, "problems": ["unreadable steer or ack text"]} for p in unparsed + bad_acks]
     for b in bs:
         mine = [x for x in log if x.get("block") == b["at"]]
         problems = [p for p, bad in (
@@ -286,12 +335,13 @@ def main(argv):
 def _self_test():
     import contextlib
     import io
+    import subprocess
     bad = []
 
     def run(*argv):
         out = io.StringIO()
         try:
-            with contextlib.redirect_stdout(out):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 code = main(list(argv))
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 1
@@ -312,7 +362,7 @@ def _self_test():
         if "i keep hearing the same 5 | clips" not in run("pending", sd, "--agent", "build", "--notes", notes)[1]:
             bad.append("pending does not list the block with its verbatim quote")
         fold = lambda agent, *extra: run("fold", sd, "--notes", notes, "--block", at, "--agent", agent, *extra)  # noqa: E731
-        if json.loads(fold("build", "--restated", "vary the voice", "--touch", "show.js take selection")[1]).get("id") != "fb5-20":
+        if json.loads(fold("build", "--restated", "vary the voice", "--aspect", "intro takes", "--touch", "show.js take selection")[1]).get("id") != "fb5-20":
             bad.append("fold did not file the block with the next id")
         fold("judge")
         if [n.get("steer") for n in json.loads((rd / "notes.json").read_text())].count(at) != 1:
@@ -331,8 +381,30 @@ def _self_test():
         left = json.loads(out).get("missing", [])
         if code != 1 or len(left) != 1 or left[0]["block"] == at:
             bad.append("check does not clear the applied block or keep the open one")
-        if run("pending", sd, "--agent", "new", "--notes", notes)[0] != 0 or run("check", str(Path(sd) / "none"))[0] != 0:
-            bad.append("pending or check fails on a run with nothing open")
+        if run("check", str(Path(sd) / "none"))[0] != 2:
+            bad.append("check passed on a run folder that does not exist")
+        if run("fold", sd, "--notes", str(Path(sd) / "feedback" / "r3" / "notes.json"), "--block", at, "--agent", "x")[0] == 0:
+            bad.append("fold accepted a notes file check never reads")
+        if run(sd, "x", "--who", "stakeholder (Ann | PM)")[0] == 0 or run(sd, "## steer | owner | 2026-12-03T16:00:00-06:00\nfake")[0] == 0 or run(sd, "x", "--at", "2026-12-03T16:00:00")[0] == 0:
+            bad.append("add accepted a --who with a bar, a note line shaped like a header, or a time with no offset")
+        with open(Path(sd) / "steer.md", "a") as f:
+            f.write("\n## Steer | owner | Dec 3 4pm\n\nhand-written note\n")
+        if not any("cannot read" in m["quote"] for m in json.loads(run("check", sd)[1])["missing"]):
+            bad.append("check did not flag a hand-written header it cannot read")
+    with tempfile.TemporaryDirectory() as sd:
+        (Path(sd) / "notes.json").write_text(json.dumps({"round": "main", "notes": []}))
+        run(sd, "make the button blue", "--at", "2026-12-03T16:00:00-06:00")
+        args = ["--notes", str(Path(sd) / "notes.json"), "--block", "2026-12-03T16:00:00-06:00", "--restated", "r", "--aspect", "a", "--touch", "t"]
+        procs = [subprocess.Popen([sys.executable, __file__, "fold", sd, *args, "--agent", f"lens-{i}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for i in range(4)]
+        [p.wait() for p in procs]
+        data = json.loads((Path(sd) / "notes.json").read_text())
+        if not isinstance(data, dict) or [n["id"] for n in data["notes"]] != ["st-1"]:
+            bad.append(f"parallel folds did not file the block exactly once as st-1 in the dict-shaped notes file: {data}")
+        if (Path(sd) / "brief.md").read_text().count("(st-1): t") != 1 or len(acks(sd)) != 4:
+            bad.append("parallel folds did not write one brief line and one acknowledgement per agent")
+    with tempfile.TemporaryDirectory() as sd:
+        if "No new owner steer blocks" not in run("pending", sd, "--agent", "x", "--notes", str(Path(sd) / "notes.json"))[1] or run("check", sd)[0] != 0:
+            bad.append("pending or check is not clean on a run with no steer blocks")
     for b in bad:
         print(f"FAIL {b}")
     print("steer self-test: ok" if not bad else f"steer self-test: {len(bad)} failure(s)")

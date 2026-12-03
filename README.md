@@ -102,7 +102,7 @@ New owner notes go in while the run works, through the steering inbox:
 python3 skills/gauntlet/scripts/steer.py <runDir> "<the owner's words, verbatim>"
 ```
 
-The main session uses `steer.py`: not a message to workflow agents, and not a new run. The note takes effect at the next agent step, so the owner never waits for a round to end. Every agent reads `<runDir>/steer.md` first, files each new block into the round's `notes.json` and `brief.md` (marked steered) and records it in `steer-ack.jsonl`. Before packaging, `steer.py check` must show every block filed, acknowledged and applied, or the run gets one more fix pass and never delivers a PASS with a note open. A resumed run picks up blocks added while it was stopped.
+The main session uses `steer.py`: not a message to workflow agents, and not a new run. The note takes effect at the next agent step, so the owner never waits for a round to end. Every agent reads `<runDir>/steer.md` first, files each new block into the round's `notes.json` and `brief.md` (marked steered) and records it in `steer-ack.jsonl`. Before packaging, `steer.py check` must show every block filed, acknowledged and applied, or the run gets one more fix pass and never delivers a PASS with a note open. A note that lands after packaging is caught by `steer.py check <runDir>`, which the main session runs before any report (resume if it exits 1). A resumed run picks up blocks added while it was stopped when it is passed a new `invocation`.
 
 ## Known residuals
 
