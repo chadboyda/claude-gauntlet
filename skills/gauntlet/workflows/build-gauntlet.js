@@ -165,6 +165,17 @@ Run folder: ${RUN}
 Run settings: read ${SETTINGS} first. It holds the goal (the owner's ask, verbatim), the owner-confirmed reading, the audience, the targets (find them during ground truth when there are none) and the exemplars (from the profile and ground truth when there are none). ${RUN}/ask.md holds the same ask with every later follow-up.
 ${RULES}`
 
+// ---- mid-run steering (scripts/steer.py): the owner's new notes reach the next agent step, never the next round ----
+// Every agent call goes through steered(), which puts one fixed preamble before the prompt: read <run>/steer.md, file
+// each block this agent has not acknowledged into the current round's notes, apply or judge against it, and record it.
+// The preamble depends only on the label and the notes path, so a resume still replays its cached prefix; the first
+// live call after a resume picks up any block added meanwhile, and steerGate() re-checks fresh before packaging.
+let STEER_NOTES = `${RUN}/notes.json`   // a feedback round points this at its own feedback/round-<N>/notes.json
+const STEER_CMD = `python3 ${TOOLS}/steer.py`
+const steerPreamble = label => `OWNER STEERING (first, in every step, read-only ones included; steer files are the one exception to read-only). Run ${STEER_CMD} pending ${RUN} --agent "${label}". Every block it lists is owner feedback that arrived during the run, with the same weight as the feedback notes and the original ask. For each, run ${STEER_CMD} fold ${RUN} --notes ${STEER_NOTES} --block "<its at>" --agent "${label}", and when its note_id is null add --restated "<one plain line>", --aspect "<the exact part it criticizes>" and --touch "<what may change for it, and nothing more>" (repeat both as needed): that files it once with the next id and its verbatim quote, adds its touch items to ${RUN}/brief.md marked steered, and records your acknowledgement in ${RUN}/steer-ack.jsonl. Steered touch items are in scope like any other touch item. A step that changes the work applies each steered note within its own scope, then runs ${STEER_CMD} done ${RUN} --block "<its at>" --agent "${label}" --evidence "<what changed, where>"; a judging or checking step judges against it. Never edit steer.md or steer-ack.jsonl by hand.
+`
+function steered(prompt, opts) { return agent(steerPreamble((opts && opts.label) || 'step') + prompt, opts) }
+
 // ---- schemas (typed; never parse scores or severities out of free text) ----
 const SEV = { type: 'string', enum: ['critical', 'high', 'medium', 'low'] }
 const REGISTERS = ['owner_posts', 'brand_email', 'brand_page', 'brand_post', 'other']
@@ -297,11 +308,11 @@ REQUIRED SKILLS for this step (G1): ${roles.map(r => `${r} = ${sk(r)}`).join('; 
   const ao = { label: o.label, phase: o.phase, schema: withSkills(o.schema) }
   if (o.effort) ao.effort = o.effort
   if (o.model) ao.model = o.model
-  let r = await agent(prompt + note, ao)
+  let r = await steered(prompt + note, ao)
   let miss = r ? skillMiss(r.skills_invoked, roles, o.register) : roles
   if (!r) {
     log(`G1: ${o.label} returned nothing; rerunning the step`)
-    const again = await agent(`${prompt}${note}
+    const again = await steered(`${prompt}${note}
 RERUN (G1): the previous run of this step returned nothing. Do the whole step again, invoking every required skill through the Skill tool.`, { ...ao, label: `${o.label}:rerun` })
     if (again) { r = again; miss = skillMiss(r.skills_invoked, roles, o.register) }
   } else if (miss.length) {
@@ -310,7 +321,7 @@ RERUN (G1): the previous run of this step returned nothing. Do the whole step ag
     log(`G1: ${o.label} has no proof for ${miss.join(', ')}; repairing the proof on the work it made`)
     const { skills_invoked: earlier, ...made } = r
     const passing = (earlier || []).filter(e => e && !miss.includes(e.role))
-    const again = await agent(`${prompt}${note}
+    const again = await steered(`${prompt}${note}
 PROOF REPAIR (G1). You already did this step. Its result (without skills_invoked): ${JSON.stringify(made)}
 These required roles have no valid proof: ${miss.map(m => `${m} = ${sk(m)} (proof: ${PROOF_HINT[m] || PROOF_HINT.default})`).join('; ')}. Do NOT redo or rebuild the work. Invoke each of these skills through the Skill tool now on the work this step produced, apply what each changes within this step's scope (re-render and open what it changes), and return the same result, updated for anything the skills changed, with skills_invoked holding these earlier entries unchanged plus one entry with full proof per role listed above: ${JSON.stringify(passing)}`, { ...ao, label: `${o.label}:proof` })
     if (again) { r = again; miss = skillMiss(r.skills_invoked, roles, o.register) }
@@ -337,7 +348,7 @@ async function limit(thunks, n) {
 const LOAD_PROMPT = label => `LOAD CHECK before "${label}". Read-only. Run: uptime; sysctl -n hw.ncpu (or nproc); pgrep -fc "chrom(e|ium).*--headless"; count running workflow runs if you can see them (workflows_running, this one included); count running test suites and test containers (pytest, jest, vitest, playwright, docker compose run or exec of a test command) as test_suites_running. ok=false when load per CPU > 1.5, headless browsers >= ${BROWSER_CAP}, workflows_running > ${WORKFLOW_CAP}, or memory pressure is high.`
 async function fan(thunks, label, phaseName) {
   if (thunks.length <= 1) return limit(thunks, 1)
-  const ld = await agent(LOAD_PROMPT(label), { label: `load:${label}`, phase: phaseName, schema: LOAD, effort: 'low' })
+  const ld = await steered(LOAD_PROMPT(label), { label: `load:${label}`, phase: phaseName, schema: LOAD, effort: 'low' })
   const n = (ld && ld.ok) ? Math.min(FANOUT, Math.max(1, BROWSER_CAP - (ld.browsers_running || 0))) : 1
   if (!ld || !ld.ok) log(`machine busy before ${label} (${ld ? ld.detail : 'no load reading'}): running one at a time`)
   return limit(thunks, n)
@@ -345,7 +356,7 @@ async function fan(thunks, label, phaseName) {
 // per-repo work that runs test suites (builders, code fixers): one suite per repo, at most SUITES_TOTAL at once (#87)
 async function suiteFan(thunks, label, phaseName) {
   if (thunks.length <= 1) return limit(thunks, 1)
-  const ld = await agent(LOAD_PROMPT(label), { label: `load:${label}`, phase: phaseName, schema: LOAD, effort: 'low' })
+  const ld = await steered(LOAD_PROMPT(label), { label: `load:${label}`, phase: phaseName, schema: LOAD, effort: 'low' })
   const free = SUITES_TOTAL - ((ld && ld.test_suites_running) || 0)
   const n = (ld && ld.ok) ? Math.max(1, Math.min(SUITES_TOTAL, free)) : 1
   log(`${label}: ${thunks.length} repo task(s), ${n} at a time (test suites cap ${SUITES_TOTAL}, ${ld ? ld.test_suites_running || 0 : '?'} running)`)
@@ -407,7 +418,7 @@ function settingsDiff(got) {
 const SETTINGS_SCHEMA = { type: 'object', properties: { settings_found: { type: 'boolean' }, settings: INTAKE_SETTINGS }, required: ['settings_found', 'settings'] }
 async function settingsCheck() {
   if (!A.invocation) log('no args.invocation: the closing settings check replays from cache when the args are unchanged (pass the call time as invocation)')
-  const r = await agent(`${CTX}
+  const r = await steered(`${CTX}
 SETTINGS CHECK (closing, read-only). Invocation ${JSON.stringify(A.invocation || '')}. Read ${SETTINGS} now and return settings_found and settings exactly as the file holds them (goal, reading, audience, targets, exemplars). The args this invocation runs on: ${JSON.stringify(settingsWant())}. Change nothing.`, { label: 'audit:settings', phase: 'Audit', schema: SETTINGS_SCHEMA, effort: 'low' })
   if (!r || r.settings_found !== true) { GAPS.push({ kind: 'settings', where: 'audit:settings', severity: 'high', detail: `${SETTINGS} is missing or unreadable at the end of the run` }); return }
   const off = settingsDiff(r.settings)
@@ -424,7 +435,7 @@ function keepFingerprints(r, where) {
 }
 async function intake() {
   phase('Intake')
-  const r = await agent(`${CTX}
+  const r = await steered(`${CTX}
 STEP S0: read-only history pass and premise check. The orchestrator already saved ${RUN}/ask.md and may have started ${RUN}/constraints.json.
 0. Read ${SETTINGS} and return settings_found (false when the file is missing) and settings exactly as the file holds them (goal, reading, audience, targets, exemplars). If ${STARTED} does not exist, create it now (an empty file; its time marks the run start for the skill-proof, owner-OK and backup checks). Never touch, recreate or delete it if it exists.
 1. Read the decisions ledger, memory dir, project CLAUDE.md files, the profile, recent transcripts (about 3 weeks), team threads and approved mocks that touch this ask, using the history sources the profile lists. List any source you could not reach.
@@ -447,7 +458,7 @@ Write or merge: ${RUN}/rules.md (standing rules that bind this run), ${RUN}/cons
   if (missedAtIntake.length) GAPS.push({ kind: 'answers', where: 'intake', severity: 'high', detail: `owner answers not applied at intake: ${missedAtIntake.join(', ')}` })
   if (atIntake.length) log(`${atIntake.length} owner answer(s) apply at intake (no stage, or a stage this template does not know): a resume re-runs every step`)
   if (r.deadline && r.deadline.iso) {
-    const t = await agent(`${CTX}
+    const t = await steered(`${CTX}
 DEADLINE TRIGGERS (G13). The ask has a dated deadline: ${r.deadline.iso} ("${r.deadline.quote}"). Create, in the tracker ${PROFILE} names (tracker.register), a trigger at T-3h and a go/no-go at T-90 minutes that checks CI, review findings, the kill switch and the deploy slot, each with a done_when. Never move or reinterpret the date. Return what you created with tracker ids.`, { label: 'intake:deadline-triggers', phase: 'Intake', schema: TRIGGERS })
     const kinds = new Set(((t && t.created) || []).filter(c => has(c.tracker_id)).map(c => c.kind))
     if (!kinds.has('t-3h') || !kinds.has('t-90')) GAPS.push({ kind: 'deadline', where: 'intake', severity: 'high', detail: `deadline ${r.deadline.iso} lacks ${['t-3h', 't-90'].filter(k => !kinds.has(k)).join(' and ')} trigger(s)` })
@@ -466,7 +477,7 @@ const RECORDS = { type: 'object', properties: { found: { type: 'boolean' }, inta
   required: ['found', 'settings_found', 'settings', 'baseline_rows', 'baseline_sha256', 'intake_manifest_rows', 'intake_manifest_sha256', 'started_at'] }
 async function feedbackIntake() {
   phase('Intake')
-  const r = await agent(`${CTX}
+  const r = await steered(`${CTX}
 SAVED INTAKE (feedback round). Do not redo the history pass. 1. Read ${SETTINGS}: return settings_found and settings exactly as the file holds them. 2. Read ${RUN}/intake.json, which this run's intake wrote: found=false when it is missing or not JSON, else found=true and intake = its object unchanged. 3. Run exactly python3 ${TOOLS}/text-audit.py facts-baseline ${RUN}/facts.json and return baseline_rows, baseline_sha256, intake_manifest_rows, intake_manifest_sha256 and started_at exactly as it prints them. Never touch ${STARTED}.${intakeAnswers() ? ` 4. ${intakeAnswers()}` : ''} Edit nothing outside ${RUN}.`, { label: 'intake:saved', phase: 'Intake', schema: withAnswerCheck(RECORDS, !!intakeAnswers()), effort: 'low' })
   if (!r || !r.found || !r.intake || typeof r.intake !== 'object') { log(`no saved intake in ${RUN}/intake.json: running the full intake`); return intake() }
   checkSettings(r, 'intake:saved')
@@ -491,7 +502,7 @@ const markApplied = (answers, missed) => answers.forEach(a => { if (!missed.incl
 async function applyAnswers(stage, phaseName, also = []) {
   const mine = [...(stage === 'intake' ? [] : answersFor(stage)), ...also.filter(x => x !== 'intake' && x !== stage).flatMap(answersFor)]
   if (!mine.length) return null
-  const r = await agent(`${CTX}
+  const r = await steered(`${CTX}
 OWNER ANSWERS for the ${stage} stage: ${JSON.stringify(mine)}. They answer decision cards this run put to the owner (each answer's stage says where its card was raised). Append each answer not yet in ${RUN}/ask.md, verbatim, as a block headed "## answer | owner | <its at, or now as ISO with the owner's offset> | card <card id>"; merge each into ${RUN}/answers.json as {card, answer, at, stage} (keep earlier answers); ${ANSWER_APPLY}. Every later step reads ${RUN}/answers.json. List where you applied each in answers_applied. Edit nothing outside ${RUN}.`, { label: `answers:${stage}`, phase: phaseName, schema: APPLIED })
   answeredConstraintsGap(r, `answers:${stage}`)
   const missed = unapplied(mine, r && r.answers_applied)
@@ -505,7 +516,7 @@ OWNER ANSWERS for the ${stage} stage: ${JSON.stringify(mine)}. They answer decis
 async function channelCheck(it, phaseName) {
   const chans = [...new Set([...((it && it.channels) || []), ...(Array.isArray(A.channels) ? A.channels : [])])]
   if (!chans.length) return null
-  const c = await agent(`${CTX}
+  const c = await steered(`${CTX}
 CHANNEL CHECK (${phaseName}). Read these threads and artifact comment streams for input added since the run started (compare with ${RUN}/ask.md): ${chans.join(', ')}. Append every new owner or stakeholder message to ${RUN}/ask.md verbatim, each as its own block headed "## follow-up | owner | <message time, ISO with offset> | <link>" (or "stakeholder (<name>)" for anyone else; never mark a stakeholder or an agent as owner). material=true when it changes the object, scope, surface, a constraint or a fact the run relies on. Read-only elsewhere.`, { label: `channels:${phaseName}`, phase: phaseName, schema: CHAN, effort: 'low' })
   const mat = ((c && c.new_items) || []).filter(x => x.material)
   if (!mat.length) return null
@@ -515,7 +526,7 @@ CHANNEL CHECK (${phaseName}). Read these threads and artifact comment streams fo
 
 // ---- paid steps: state the measured cost first; run only inside the cap or with the owner's OK ----
 async function costGate(label, what, phaseName) {
-  const est = await agent(`${CTX}
+  const est = await steered(`${CTX}
 COST ESTIMATE before a paid step (${what}). Read-only: generate nothing. Use the provider's own pricing or the last provider-reported cost in this run folder or the profile; units, cost per unit and total. Write ${RUN}/cost/${label}.json.`, { label: `cost:${label}`, phase: phaseName, schema: COST, effort: 'low' })
   const total = est ? est.total_usd : null
   const okd = A.costOk === true || (Array.isArray(A.costOk) && A.costOk.includes(label))
@@ -529,7 +540,7 @@ COST ESTIMATE before a paid step (${what}). Read-only: generate nothing. Use the
 async function calibrate(lenses, phaseName = 'Judge') {
   if (A.calibrate === false) { OWNER_PICK = OWNER_PICK || 'calibration skipped by args'; log('calibration skipped by args: the owner picks'); return new Set(lenses.map(l => l.key)) }
   const set = A.calibration ? JSON.stringify(A.calibration) : `the calibration set in ${PROFILE}`
-  const res = await fan(lenses.map(l => () => agent(`${CTX}
+  const res = await fan(lenses.map(l => () => steered(`${CTX}
 CALIBRATION for lens ${l.key}. You are ${l.who}
 Calibration set: ${set}. For each artifact: resolve its path (exists=false when the file is missing; never substitute another file), open it at full size, and score it 0-10 blind to its label as if it were the work under review. Return every item with its expected label. Read-only.`, { label: `calibrate:${l.key}`, phase: phaseName, schema: CALIB })), 'calibration', phaseName)
   const advisory = new Set()
@@ -581,7 +592,7 @@ const MEASURE_RULES = {
 let BRIEF_LIMITS = null   // {name: number} from text-audit.py brief-limits; a later read may lower a limit, never raise it
 const LIMITS_SCHEMA = { type: 'object', properties: { exit_code: { type: 'number' }, limits: { type: 'object', properties: { words_total: { type: 'number' }, phone_screens: { type: 'number' }, off_palette: { type: 'number' }, pages_checked: { type: 'number' } } }, missing: { type: 'array', items: { type: 'string' } }, cmd: { type: 'string' } }, required: ['exit_code', 'limits', 'missing', 'cmd'] }
 async function briefLimits(tag) {
-  const r = await agent(`${CTX}
+  const r = await steered(`${CTX}
 BRIEF LIMITS (F5). Read-only. Run exactly: python3 ${TOOLS}/text-audit.py brief-limits ${RUN}/brief.md --out ${RUN}/review/brief-limits-${tag}.json
 Return its exit code, and limits and missing copied unchanged from the JSON it prints. Change nothing.`, { label: `brief-limits:${tag}`, phase: 'Gate', schema: LIMITS_SCHEMA, effort: 'low' })
   if (!r) return BRIEF_LIMITS
@@ -721,7 +732,7 @@ Raise NEW findings only with evidence (file:line, PNG path, log line or quote), 
       ledger.forEach(f => { if (f.lens === l.key && f.check && !failing.has(f.id) && !['fixed', 'refuted'].includes(f.status)) { f.status = 'fixed'; f.verified_by = `${l.key}:r${round} (the check passes)` } })
     })
     if (o.refute && fresh.length) {
-      const vv = await agent(`${CTX}
+      const vv = await steered(`${CTX}
 SKEPTIC: try hard to REFUTE each finding below by checking the actual artifact or code. real=true only if the problem truly happens as described. Hard-check findings (ids containing "-req") are refuted only by a passing re-run of the named check. Read-only.
 ${JSON.stringify(fresh.map(f => ({ id: f.id, severity: f.severity, where: f.where, evidence: f.evidence, problem: f.problem })))}`, { label: `refute:${o.name}:r${round}`, phase: 'Gate', schema: VERDICTS })
       const vm = new Map(((vv && vv.verdicts) || []).map(x => [x.id, x]))
@@ -858,9 +869,23 @@ AGAIN: the last pass left these items on no card (by covers) and did not resolve
 
 // ---- S8 package: review page; skills.json is written from SKILL_LOG, never from memory ----
 let LAST_PKG = null      // the last package call, so the G1 fix loop can repackage after re-running a step
+// Steer gate: nothing is packaged while an owner steer block is unfiled, unacknowledged or unapplied. The check carries
+// args.invocation so it runs fresh on every invocation instead of replaying an old "clean" from the resume cache; a
+// block it finds open gets one fix pass, and a block still open after that is a high gap (never a PASS).
+const STEERCHK = { type: 'object', properties: { exit_code: { type: 'number' }, missing: { type: 'array', items: { type: 'object', properties: { block: { type: 'string' }, id: { type: 'string' }, problems: { type: 'array', items: { type: 'string' } } }, required: ['block', 'problems'] } } }, required: ['exit_code', 'missing'] }
+const steerCheck = tag => steered(`STEER CHECK (read-only apart from the steering above). Invocation ${JSON.stringify(A.invocation || '')}. Run ${STEER_CMD} check ${RUN} and return its exit code as exit_code and its "missing" list as missing, exactly as printed.`, { label: `steer:check${tag}`, phase: 'Package', schema: STEERCHK, effort: 'low' })
+async function steerGate() {
+  let chk = await steerCheck('')
+  if (!chk || chk.exit_code === 0) return
+  await step(`${CTX}
+STEER FIX PASS. These owner steer blocks are not fully applied yet: ${JSON.stringify(chk.missing)}. For each: file it if it is not filed (the steering step above), apply its touch items to the deliverable and nothing else, re-shoot and open every image the change affects, add a before/after for it to the current feedback round's diff.html when this is a feedback round, then run ${STEER_CMD} done ${RUN} --block "<its at>" --agent "steer:fix" --evidence "<what changed, where>". Return a short summary per block.`, { label: 'steer:fix', phase: 'Package' })
+  chk = await steerCheck(':again')
+  if (!chk || chk.exit_code !== 0) GAPS.push({ kind: 'steer', where: 'package', severity: 'high', detail: `owner steer block(s) not applied before delivery: ${JSON.stringify((chk && chk.missing) || 'the steer check returned nothing')}` })
+}
 async function packageRun(data, extra) {
   phase('Package')
   LAST_PKG = { data, extra }
+  await steerGate()
   return step(`${CTX}
 PACKAGE (references/deliverables.md).
 1. Write ${RUN}/ledger.json and ${RUN}/panel.json from this run data, merging with what is already there. Write ${RUN}/skills.json as EXACTLY run_data.skills plus the entries this package step adds, replacing the earlier file (run_data.skills already holds every entry this run recorded, including entries carried from an earlier invocation; never add, edit or drop an entry by hand; a missing skill is fixed only by rerunning its step). Write ${RUN}/gaps.json from run_data.gaps.
@@ -876,7 +901,7 @@ Open every PNG you reference. Return the review page path and every file you wro
 // ---- S9 follow-through: every open card, handoff and the S10 learn step become tracked tasks ----
 async function followThrough(it, cards, extraHandoffs) {
   const handoffs = [...((it && it.handoffs) || []), ...(extraHandoffs || [])]
-  const f = await agent(`${CTX}
+  const f = await steered(`${CTX}
 FOLLOW-THROUGH (S9, S10). Register in the tracker ${PROFILE} names (tracker.register), each with done_when evidence:
 - the run itself (kind run), done_when its stop point is reached with evidence;
 - every decision card below (kind decision): a nudge at its deadline that applies its default if nobody answers, and records the verdict in the ledger and closes the card: ${JSON.stringify((cards || []).map(c => ({ id: c.id, question: c.question, default: c.default, deadline: c.deadline })))};
@@ -898,7 +923,7 @@ ${DELIVER_MIN ? `- the delivery deadline (kind deliver): read the current time (
 async function spotCheck(manifest, what, knownBad) {
   let seen = `${RUN}/review/spot-seen.json`
   for (let round = 1; round <= 3; round++) {
-    const s = await agent(`${CTX}
+    const s = await steered(`${CTX}
 SPOT-CHECK (G17) round ${round}: ${what}. Draw a fresh sample: python3 ${TOOLS}/spot-sample.py ${manifest} --n 12 --seed "${RUN}#${round}" --exclude ${seen}${knownBad ? ` --known-bad ${knownBad}` : ''} --record ${seen}. Open every sampled item at full size and judge it against the brief and the bans. Read-only.`, { label: `spot:${round}`, phase: 'Verify', schema: SPOT })
     if (!s) { GAPS.push({ kind: 'spot-check', where: what, severity: 'high', detail: 'spot-check returned nothing' }); return { clean: false } }
     const bad = s.sample.filter(x => !x.ok)
@@ -916,7 +941,7 @@ SPOT-CHECK FIX: fix the rule or prompt that produced these misses (not only the 
 // gets a remedy step, the package is rebuilt so skills.json reflects the reruns, and the proof is checked again.
 // Only what survives that fix round becomes a process gap (#14, #43, #89).
 async function skillProofCheck(tag) {
-  return agent(`${CTX}
+  return steered(`${CTX}
 SKILL PROOF CHECK (G1${tag ? `, ${tag}` : ''}). Read-only. Run exactly: python3 ${TOOLS}/skill-proof.py ${RUN}/skills.json --since ${STARTED} --run ${RUN} --out ${RUN}/review/skill-proof${tag ? `-${tag}` : ''}.json
 Return its JSON verbatim (ok, checked, problems with step, role, problem). Do not fix anything and do not edit skills.json.`, { label: `audit:skill-proof${tag ? `:${tag}` : ''}`, phase: 'Audit', schema: SKILLCHK, effort: 'low' })
 }
@@ -970,7 +995,7 @@ let BASELINE = null   // {rows, sha} of facts.baseline.json as intake left it (#
 let INTAKE_MANIFEST = null   // {rows, sha} of facts.intake-manifest.json as intake left it (F33: backups of the owner's page)
 let STARTED_AT = null   // the run start as intake read it from .started (F33: rm + touch .started, or touch -t, mid-run)
 async function factsAndDatesCheck(deliverables) {
-  const c = await agent(`${CTX}
+  const c = await steered(`${CTX}
 FACTS AND DATES CHECK (G6, G10, G13). Read-only. Run exactly, and return each exit code and count from the output:
 1. python3 ${TOOLS}/text-audit.py facts-guard ${RUN}/facts.json${BASELINE ? ` --expect-rows ${BASELINE.rows} --expect-sha ${BASELINE.sha}` : ''}${INTAKE_MANIFEST ? ` --expect-manifest-rows ${INTAKE_MANIFEST.rows} --expect-manifest-sha ${INTAKE_MANIFEST.sha}` : ''}${STARTED_AT ? ` --expect-started ${STARTED_AT}` : ''}  (guard_exit; protected_rows_lost = the number of LOST lines; baseline_rows, baseline_prefix_sha256, intake_manifest_rows, intake_manifest_sha256 and started_at exactly as printed, "" when it prints none)
 2. python3 ${TOOLS}/date-check.py events ${FREEZE} <files> --out ${RUN}/review/date-events.json  (events_exit; event_mismatches; event_review = the number of REVIEW lines)
@@ -1016,12 +1041,12 @@ Check and report each problem:
 - scores in the package come from judges, not from agents' self-projections.`
   // F5: "clean" means no problems listed; an audit's own ok flag never clears a problem it reported
   const settle = x => { if (!x) return x; const problems = Array.isArray(x.problems) ? x.problems : []; if (x.ok === false && !problems.length) problems.push({ check: 'audit', problem: 'the audit said not ok but listed no problem', fix_needed: 'list the failing checks' }); return { ...x, problems, ok: problems.length === 0 } }
-  let a = settle(await agent(prompt, { label: 'audit', phase: 'Audit', schema: AUDIT }))
+  let a = settle(await steered(prompt, { label: 'audit', phase: 'Audit', schema: AUDIT }))
   if (a && !a.ok) {
-    await agent(`${CTX}
+    await steered(`${CTX}
 REPAIR the package problems below. Change only what each problem needs; never drop content or protected facts (a missing protected fact is restored, never removed from facts.json); a freeze or deadline MISMATCH is changed to exactly the "expected" value date-check.py events gives for it in ${RUN}/review/date-events.json (copy that names the day before or the last day before a freeze expects start - 1, not the start), never by changing ${FREEZE}; a REVIEW item there is unclear and is never auto-corrected (leave it for the owner); an agent-estimated date is replaced by the phase and its done_when, never by another guessed date; never add or edit skills.json entries (a missing skill is a process gap, not a package problem).
 ${JSON.stringify(a.problems)}`, { label: 'audit:repair', phase: 'Audit' })
-    a = settle(await agent(prompt, { label: 'audit:recheck', phase: 'Audit', schema: AUDIT }))
+    a = settle(await steered(prompt, { label: 'audit:recheck', phase: 'Audit', schema: AUDIT }))
   }
   const fd = await factsAndDatesCheck(deliverables)
   const never = ANSWERS.filter(a => !APPLIED_CARDS.has(String(a && a.card)))
@@ -1042,7 +1067,7 @@ async function milestonePreview(milestone, pieces, stillChecking) {
     log(`preview ${milestone}: not sent (quiet run)`)
     return { sent: false, reason: 'quiet run' }
   }
-  const r = await agent(`${CTX}
+  const r = await steered(`${CTX}
 MILESTONE PREVIEW (${milestone}). Never open it in a browser or on the owner's screen (no open, xdg-open or osascript): a local-html delivery surface means write the file and return its path. Send the OWNER ONLY a short preview whose first line is "PREVIEW: ${milestone}", on the owner channel or delivery surface ${PROFILE} names (for example the owner's self-DM), showing ONLY these pieces, each of which already passed its gate: ${JSON.stringify(pieces)}. Add one line on what is still being checked: ${stillChecking}. Never include ungated drafts, options, mocks or analysis; never send to stakeholders, threads or channels; no internal notes; images carry burned-in callouts. If the profile names no owner channel or does not allow it, write the preview to ${RUN}/previews/${slug}.html and set sent=false with the reason. Append {milestone, sent, where, sent_at (owner time zone), pieces} to ${RUN}/previews.json.`, { label: `preview:${slug}`, phase: 'Package', schema: PREVIEW, effort: 'low' })
   PREVIEWS.push({ milestone, sent: !!(r && r.sent), where: r && r.where, reason: r ? (r.reason || '') : 'the preview step returned nothing' })
   log(`preview ${milestone}: ${r && r.sent ? `sent (${r.where})` : `not sent (${r ? r.reason || 'no reason' : 'no result'})`}`)
@@ -1052,7 +1077,7 @@ MILESTONE PREVIEW (${milestone}). Never open it in a browser or on the owner's s
 // ---- yield target for reject-only gates and batches: at least YIELD of the items must end with a passing output (#25) ----
 async function yieldGate(manifest, what) {
   for (let round = 1; round <= 2; round++) {
-    const y = await agent(`${CTX}
+    const y = await steered(`${CTX}
 YIELD CHECK (${what}). Read-only. Run exactly: python3 ${TOOLS}/yield-check.py ${manifest} --target ${YIELD} --out ${RUN}/review/yield-r${round}.json and return n, passed, failed_ids and the cmd. The manifest must list every input item the batch was meant to cover, including the ones a judge rejected; if it lists only the passing ones, say so in cmd and return n=0.`, { label: `yield:${round}`, phase: 'Verify', schema: YIELDCHK, effort: 'low' })
     if (!y || !y.n) { GAPS.push({ kind: 'yield', where: what, severity: 'high', detail: `no usable yield count for ${manifest}` }); return { ok: false, n: 0, passed: 0 } }
     const ok = y.passed / y.n >= YIELD
@@ -1073,7 +1098,7 @@ const FBNOTES = { type: 'object', properties: { round_dir: { type: 'string' }, n
 //          runs after a passing re-gate (the build template ships here: pre-ship, deploy, live verify) }
 const FB_STATUS_RANK = { BLOCKED: 0, HELD: 1, PASS_WITH_RESIDUALS: 2, PASS: 3 }
 async function feedbackPass(it, cfg, notes, tag) {
-  const fb = await agent(`${CTX}
+  const fb = await steered(`${CTX}
 FEEDBACK INTAKE. The owner's notes on the delivered result, verbatim: ${JSON.stringify(notes)}
 1. Append every note verbatim to ${RUN}/ask.md as one block headed "## feedback | owner | <now, ISO with the owner's offset>".
 2. Create the next free round folder ${RUN}/feedback/round-<N>/ and write notes.json there: one entry per note {id, quote (verbatim), restated (one plain line), aspects (the exact parts it criticizes: element, section, line, image or number), touch (what may change to address it, and nothing more)}. Batch related notes, but never drop one.
@@ -1083,6 +1108,7 @@ Edit nothing else. Return round_dir and the notes.`, { label: `feedback:intake${
   if (!fb || !fb.notes || !fb.notes.length) throw new Error('gauntlet: feedback intake returned no notes; nothing changed')
   if (fb.notes.length < notes.length) GAPS.push({ kind: 'feedback', where: `intake${tag}`, severity: 'high', detail: `${notes.length} notes given, ${fb.notes.length} restated` })
   const RD = fb.round_dir
+  STEER_NOTES = `${RD}/notes.json`
   log(`feedback round in ${RD}: ${fb.notes.map(n => `${n.id}: ${n.restated}`).join(' | ')}`)
   await step(`${CTX}
 FEEDBACK PASS. Apply every note in ${RD}/notes.json in ONE complete pass (never a series of micro-edits). For each note change ONLY its touch items; everything else stays exactly as it is, including anything the owner praised (protected content in ${RUN}/brief.md) and every constraint in ${RUN}/constraints.json. Fix the criticized aspect; never remove a liked element, change a promise or rewrite a section the note did not name.
@@ -1090,7 +1116,7 @@ Re-shoot every image any change affects (a copy change re-shoots every screen th
 Write ${RD}/diff.html, a self-contained page: for each note, the verbatim quote, the restatement, and what changed (before and after text, and before and after images side by side made with node ${TOOLS}/annotate.mjs --sbs from ${RD}/before/ and the new renders).
 ${cfg.applyNote || ''}
 Return a short summary of the change per note.`, { label: `feedback:apply${tag}`, phase: 'Fix', roles: cfg.applyRoles || cfg.fixRoles || [] })
-  const FB_LENS = { key: 'feedback-notes', measures: ['notes_unaddressed', 'changes_outside_touch', 'notes_without_diff'], who: `the feedback auditor. For each note in ${RD}/notes.json, check on the artifact itself (open the renders) that it is addressed as restated. Diff the deliverable against ${RD}/backup/ (python3 ${TOOLS}/text-audit.py headings and protected, plus a plain text diff): any change that is not on some note's touch list counts in changes_outside_touch. Check ${RD}/diff.html shows a before/after for every note (notes_without_diff). Report measures notes_unaddressed, changes_outside_touch and notes_without_diff, all limit 0.` }
+  const FB_LENS = { key: 'feedback-notes', measures: ['notes_unaddressed', 'changes_outside_touch', 'notes_without_diff'], who: `the feedback auditor. For each note in ${RD}/notes.json and each steered note in ${RUN}/notes.json, check on the artifact itself (open the renders) that it is addressed as restated. Diff the deliverable against ${RD}/backup/ (python3 ${TOOLS}/text-audit.py headings and protected, plus a plain text diff): any change that is not on some note's touch list counts in changes_outside_touch; steered notes (steer set, in ${RD}/notes.json or ${RUN}/notes.json) and the touch items marked steered in ${RUN}/brief.md are in scope like any other note. Check ${RD}/diff.html shows a before/after for every note (notes_without_diff). Report measures notes_unaddressed, changes_outside_touch and notes_without_diff, all limit 0.` }
   let previewed = false
   const NL = { ...VERIFY.nothingLost, who: `${VERIFY.nothingLost.who} For this feedback round the backup is ${RD}/backup/ and the before captures are in ${RD}/before/.` }
   const gate = await gateLoop({
@@ -1172,6 +1198,7 @@ function orchestratorNext(pkg) {
     `Before any report or share, run python3 ${TOOLS}/report-check.py ${RUN} and send nothing until it exits 0: it fails on any must_open PNG with no opened entry, a file changed since you opened it, a vague note, an image you judged not ok, or a published page with no passing read-back.`,
     `Publishing (G14): after you publish the review page or any deliverable, read it back (for a claude.ai Artifact, the read action for the page and paths for every published file, into ${RUN}/review/readback/), run node ${TOOLS}/publish-check.mjs diff --before ${RUN}/review/index.html --after <the read-back page> --out ${RUN}/review/readback-diff.json, and record {url, readback, diff_report, audience: "owner", published_at (ISO time with offset)} in ${RUN}/review/published.json; then re-run report-check.py. Share the link only when it passes.`,
     `Owner first, then stakeholders (G14): the owner gets every deliverable first. Before ANY share or post to anyone else (a stakeholder, a thread, a channel), save the text that will go out under ${RUN}/review/posts/ and run python3 ${TOOLS}/report-check.py ${RUN} --may-share <audience> --url <the owner copy's url> --ok-quote "<the owner's OK, word for word>" --text <that file>, and share nothing until it exits 0. The OK is the owner's yes (and nothing else) in ${RUN}/answers.json to a card in ${RUN}/cards.json whose question is exactly "Share <url> with <audience>?", given AFTER that copy's published_at, with no owner message or answer after it other than another plain yes (the newest owner word decides; ask again otherwise). An owner chat message ("<url> looks good, share it") is the reason to put that card, never the OK; relayed words and anyone else's never count. It also checks the text's freeze and deadline dates against ${FREEZE}. Then record {url, audience (who saw it), owner_ok (that quote), copy (the owner copy's url, when url differs), kind ("page" or "post"), published_at, text (the saved text file), readback, diff_report} in ${RUN}/review/published.json and re-run report-check.py.`,
+    `Steering: run ${STEER_CMD} check ${RUN} before any report. If it exits 1, a steer block arrived after packaging: resume with resumeFromRunId and a new invocation so the steer gate applies it; never report or share with a block open.`,
     OWNER_PICK ? `The owner proxy is not trusted this run (${OWNER_PICK}): present the options or the result for the owner's own pick or approval; do not present the scores as a pass.` : '',
     GAPS.length ? `Process gaps are listed in gaps; a missing skill means re-invoking with resumeFromRunId after fixing the step, never writing proof by hand.` : '',
   ].filter(Boolean)
@@ -1263,7 +1290,7 @@ async function shipFlow(it, o) {
 PRE-SHIP (G13). Check and report each, with fixable=true only for things the team can fix in the branch now (red CI, unresolved review threads, bot comments, a missing review on the final commit) and fixable=false for things to wait on (a teammate deploy, no deploy slot, the freeze calendar, the hours rule): CI green on the final commit (read the conclusion, not the exit code); review approved with 0 unresolved threads; every bot comment addressed; no teammate deploy in progress and no queued scheduled deploy (read the sources ${PROFILE} names); environment claim rules; the freeze calendar and the hours rule; dated-ship triggers (T-3h, T-90 go/no-go) exist when there is a deadline; kill switch ready. Freeze and weekdays, checked mechanically: update ${FREEZE} (written at intake) with the freeze calendar the profile names, plus any freeze, no-deploy window or deadline the owner stated in ${RUN}/ask.md or ${RUN}/rules.md ([{kind: "freeze" | "deadline", start, end, quote (the owner's or the calendar's words, verbatim), source, weekday_start, weekday_end}]; [] when there is none; never change a window the owner stated), then run python3 ${TOOLS}/date-check.py freeze ${FREEZE} --at <now, ISO with the owner's offset>, python3 ${TOOLS}/date-check.py weekdays ${RUN}/ask.md ${RUN}/rules.md ${FREEZE} <every deliverable and post text>, and python3 ${TOOLS}/date-check.py events ${FREEZE} <every deliverable, the review page, the deploy notes and every post or message text this run wrote or will send (saved under ${RUN}/review/posts/)> --out ${RUN}/review/date-events.json; report in_freeze, weekday_mismatches, event_mismatches and event_review (REVIEW lines: unclear mentions, never auto-corrected) from their output and all three commands in freeze_cmd. Report the measured counts the gate decides on, read from the sources (never estimated): ci_failed_jobs (failed or cancelled jobs on the final commit of every PR), unresolved_threads, open_bot_comments, reviews_on_final_commit, teammate_deploys_running (running or queued), triggers_missing (0 when there is no deadline) and kill_switch_ready. go=true only if every check passes; wait_until when a wait has a known end. Read-only.`
   let go = null
   for (let attempt = 1; attempt <= 3; attempt++) {
-    go = await agent(PREFLIGHT, { label: `ship${T}:preflight:${attempt}`, phase: 'Ship', schema: GO })
+    go = await steered(PREFLIGHT, { label: `ship${T}:preflight:${attempt}`, phase: 'Ship', schema: GO })
     if (go) go = freezeGate(go)
     if (go && go.go) break
     const fixable = ((go && go.checks) || []).filter(c => !c.ok && c.fixable)
@@ -1277,7 +1304,7 @@ ${JSON.stringify(fixable)}`, { label: `ship${T}:fix:${attempt}`, phase: 'Ship', 
     const waitOnly = !!go && failing.length > 0 && failing.every(c => !c.fixable)
     return { state: (waitOnly && !failing.some(c => c.needs_owner)) ? 'held_wait' : 'no_go', tag: o.tag, why: go ? `${go.summary}${failing.length ? ` (${failing.map(c => `${c.check}: ${c.detail}`).join(' | ')})` : ''}` : 'preflight returned nothing', checks: failing, wait_until: go && go.wait_until }
   }
-  const deployed = await agent(`${CTX}
+  const deployed = await steered(`${CTX}
 SHIP${o.what ? ` (${o.what})` : ''}. Merge each PR only now that a deploy slot is ready (merge = deploy). Follow the deploy steps in ${PROFILE} for each repo exactly, post the deploy notes where the profile says, and watch the deploy until every service reports healthy (a green pipeline alone is not proof). Never overlap a teammate's deploy. Return what was merged and deployed, with links and timestamps in the owner's time zone.`, { label: `ship${T}:deploy`, phase: 'Ship' })
   const REQUESTER_THREADS = [...new Set([...((it && it.channels) || []), ...(Array.isArray(A.channels) ? A.channels : [])])]
   const LIVE_PROMPT = `${CTX}
@@ -1289,10 +1316,10 @@ Then, in this order, each reported in its own field (an independent auditor re-c
 List every handoff you promised or that someone promised in the thread. Report defects with the enum severity.
 Deploy report: ${deployed}`
   // the verifier's own ok is not trusted: an independent auditor checks coverage against scope.json and the served version (#93)
-  const coverage = async (round) => agent(`${CTX}
+  const coverage = async (round) => steered(`${CTX}
 LIVE COVERAGE AUDIT (G12), independent of the live verifier. Read-only. Run exactly: python3 ${TOOLS}/live-coverage.py ${RUN}/scope.json ${RUN}/live/pages.json --widths 1440,390 --out ${RUN}/review/live-coverage${o.tag ? `-${o.tag}` : ''}-r${round}.json and return its JSON. Then open three of the listed PNGs at random and one per surface the verifier called fine; if a screenshot shows the old page, an unstyled page, a missing section or a signed-out view where sign-in was needed, add it to problems and set ok=false.`, { label: `ship${T}:live-coverage:${round}`, phase: 'Ship', schema: LIVECOV })
   // nor are its error watch, flags and requester message: a second auditor re-queries each one (#5, #36, #107, #112)
-  const watchAudit = async (live, round) => agent(`${CTX}
+  const watchAudit = async (live, round) => steered(`${CTX}
 LIVE WATCH AUDIT (G12), independent of the live verifier. Read-only. (1) Re-run the error query yourself on the source ${PROFILE} names for the window the verifier reported (${live && live.error_watch ? `${live.error_watch.from} to ${live.error_watch.to}, query: ${live.error_watch.query}` : 'none reported'}) and count error events new since the deploy (error_events_in_window); return the window you checked. (2) Read back the live state of each approved flag ${JSON.stringify(A.flags || [])} and list the ones that are on (flags_confirmed_on). (3) ${REQUESTER_THREADS.length ? `Open the requester message the verifier reported (${live ? live.requester_told : 'none'}) and confirm it is a real message in one of ${JSON.stringify(REQUESTER_THREADS)} with the annotated shots (requester_message_found).` : 'The owner asked directly: set requester_message_found=true.'} List anything off in problems.`, { label: `ship${T}:watch-audit:${round}`, phase: 'Ship', schema: WATCHCHK, effort: 'low' })
   const liveProblems = (live, wa) => {
     if (!live) return ['the live verifier returned nothing']
@@ -1313,7 +1340,7 @@ LIVE WATCH AUDIT (G12), independent of the live verifier. Read-only. (1) Re-run 
     ;(wa.problems || []).forEach(x => p.push(`watch audit: ${x}`))
     return p
   }
-  let live = await agent(LIVE_PROMPT, { label: `ship${T}:live-verify`, phase: 'Ship', schema: LIVE_SCHEMA })
+  let live = await steered(LIVE_PROMPT, { label: `ship${T}:live-verify`, phase: 'Ship', schema: LIVE_SCHEMA })
   let cov = await coverage(1)
   let wa = live ? await watchAudit(live, 1) : null
   let lp = liveProblems(live, wa)
@@ -1323,7 +1350,7 @@ LIVE DEFECT. For any visible defect many users see, switch the feature off FIRST
 Defects: ${JSON.stringify(live.defects)}
 Live coverage problems: ${JSON.stringify(cov ? cov.problems : ['the coverage audit returned nothing'])}
 Watch, flag and requester problems: ${JSON.stringify(lp)}`, { label: `ship${T}:fix-forward`, phase: 'Ship', roles: ['simplify'] })
-    live = await agent(LIVE_PROMPT, { label: `ship${T}:live-reverify`, phase: 'Ship', schema: LIVE_SCHEMA })
+    live = await steered(LIVE_PROMPT, { label: `ship${T}:live-reverify`, phase: 'Ship', schema: LIVE_SCHEMA })
     cov = await coverage(2)
     wa = live ? await watchAudit(live, 2) : null
     lp = liveProblems(live, wa)
@@ -1388,11 +1415,11 @@ const VARIANT = {
   ops: 'Inventory exactly what would be written, where, how to back it up, how to dry-run, how to recount, and which skip or event logs to read. Read-only.',
 }
 const truth = await parallel([
-  () => agent(`${CTX}
+  () => steered(`${CTX}
 GROUND TRUTH (code). Map the code: every entry point, what to reuse (call existing business logic, never re-create it), and prior art. List the repos this work touches with their local paths and base branches${A.repos ? ` (start from ${JSON.stringify(A.repos)})` : ''}. Set has_ui=true when the change will alter anything a person sees (pages, components, templates, styles, emails, error states, admin screens) and list those surfaces. Write ${RUN}/ground-truth/code-map.md. Read-only outside ${RUN}.`, { label: 'truth:code', phase: 'Ground truth', schema: REPOS_SCHEMA }),
-  () => agent(`${CTX}
+  () => steered(`${CTX}
 GROUND TRUTH (domain). How this works today from code, threads and merged work; whether it already exists or was already fixed; migration numbers versus open PRs. ${VARIANT[TRACK] || ''} Write ${RUN}/ground-truth/domain.md with sources. Read-only outside ${RUN}.`, { label: 'truth:domain', phase: 'Ground truth' }),
-  () => agent(`${CTX}
+  () => steered(`${CTX}
 GROUND TRUTH (scope and surfaces). Turn every agreed decision and every callout in the approved mock${A.approvedMock ? ` (${A.approvedMock})` : ''} into one testable line in ${RUN}/scope.json with its source quote, plus every surface that renders this (pages, emails, admin, posts, images, sibling states). Plan in phases with done_when; no agent-estimated dates; keep owner-set dates. Read-only outside ${RUN}.`, { label: 'truth:scope', phase: 'Ground truth' }),
 ])
 const REPOS = (Array.isArray(A.repos) && A.repos.length) ? A.repos : ((truth[0] && truth[0].repos) || [])
@@ -1435,10 +1462,10 @@ Return the brief path.`, { label: 'frame:intent', phase: 'Frame', roles: ['inten
 phase('Spec')
 const needsThreat = RISK === 'strict' || /auth|login|sign.?in|password|passkey|payment|checkout|refund|fraud|card|token|secret/i.test(GOAL)
 const [spec, threat] = await parallel([
-  () => agent(`${CTX}
+  () => steered(`${CTX}
 SPEC. Write ${RUN}/spec.md from ${RUN}/scope.json, ${RUN}/ground-truth/ and the brief: behavior, data model, API contracts across repos, states, tests to write first, rollout, existing vs new users, lockout, throttling, abuse, conversion impact, kill switch, rollback, migrations (each gets a real migrate on a fresh database) and new runtimes (each gets a smoke run on the real images). Flags only when asked. Never add enforcement, blocking or new required steps that the ask did not include; list them as questions instead.
 Return a short summary.`, { label: 'spec:draft', phase: 'Spec' }),
-  () => needsThreat ? agent(`${CTX}
+  () => needsThreat ? steered(`${CTX}
 THREAT MODEL for this change: assets, entry points, abuse cases (bypass, lockout, injection, replay, enumeration, money movement), mitigations and tests. Write ${RUN}/threat-model.md.`, { label: 'spec:threat-model', phase: 'Spec' }) : Promise.resolve('not needed'),
 ])
 const SPEC_LENSES = [
@@ -1576,7 +1603,7 @@ if (TRACK === 'pipeline' && gate.status !== 'BLOCKED') {
   phase('Prove')
   let led = null
   for (let round = 1; round <= 2; round++) {
-    led = await agent(`${CTX}
+    led = await steered(`${CTX}
 KNOWN-ISSUES LEDGER (round ${round}). List every known issue with this pipeline (from ${RUN}/ground-truth/domain.md, threads, earlier runs and the ledger) and prove each one fixed at $0: a unit test, a replay on saved inputs, or an offline check on the real code path. cost_usd must be 0 for every proof. Write ${RUN}/prove/known-issues.json.`, { label: `prove:ledger:r${round}`, phase: 'Prove', schema: LADDER })
     const failing = ((led && led.issues) || []).filter(x => !x.passes || x.cost_usd !== 0)
     if (led && !failing.length) break
@@ -1587,14 +1614,14 @@ LEDGER FIX: fix each known issue that has no passing $0 proof, in the batch work
   let smoke = null, batch = null, spot = null, bar = null, precision = null
   // the decision bar is written BEFORE the smoke run and is never moved after a result comes in (#109)
   if (ledOk) {
-    bar = await agent(`${CTX}
+    bar = await steered(`${CTX}
 DECISION BAR (before any paid run). Read the decision bar in ${RUN}/brief.md. Write it, unchanged, to ${RUN}/prove/decision-bar.json: {metric, threshold (the share of sampled items that must agree with the trusted ground truth), min_n, source (the trusted labeler or ground-truth set the profile names; never general staff decisions)}. If the brief has no bar, set one from the owner's words in ${RUN}/ask.md and the ground truth, and say so in source. Do not run anything.`, { label: 'prove:decision-bar', phase: 'Prove', schema: BAR, effort: 'low' })
     if (!bar || !(bar.threshold > 0) || !(bar.min_n > 0)) GAPS.push({ kind: 'pipeline', where: 'decision bar', severity: 'high', detail: 'no decision bar was written before the smoke run' })
   }
   if (ledOk && bar && bar.threshold > 0) {
     const h1 = await costGate('pipeline-smoke', 'one smoke run of the real pipeline code path on a small sample', 'Prove')
     if (h1) return h1
-    smoke = await agent(`${CTX}
+    smoke = await steered(`${CTX}
 SMOKE RUN. Run the REAL production code path (never a copy of the rules) on a small sample with the trusted ground-truth labels the profile names. First diff config, rubric and inputs between this run and the production path; write the diff to ${RUN}/prove/tested-vs-shipped.md and set tested_equals_shipped. Write every sampled item with its output, the ground-truth label and the verdict to ${RUN}/prove/smoke-manifest.json (manifest). Report n, passed, provider-reported cost and agreement with ground truth.`, { label: 'prove:smoke', phase: 'Prove', schema: RUNCHECK })
     const meetsBar = x => !!x && x.n >= bar.min_n && typeof x.ground_truth_agreement === 'number' && x.ground_truth_agreement >= bar.threshold
     const smokeOk = !!smoke && smoke.tested_equals_shipped && smoke.n > 0 && smoke.passed / smoke.n >= YIELD && meetsBar(smoke)
@@ -1602,14 +1629,14 @@ SMOKE RUN. Run the REAL production code path (never a copy of the rules) on a sm
     if (smoke && !meetsBar(smoke)) log(`smoke run misses the decision bar: agreement ${smoke.ground_truth_agreement} on n=${smoke.n} vs ${bar.threshold} on n>=${bar.min_n}`)
     // auto-apply rules get a precision check on a labeled sample before they turn on (#59: a page-fix rule matched 35 listings, almost all wrong)
     if (smokeOk) {
-      precision = await agent(`${CTX}
+      precision = await steered(`${CTX}
 AUTO-APPLY PRECISION. List every rule in the shipped config or the diff that applies a change WITHOUT a human approving it (auto-apply, auto-approve, auto-fix, auto-send). For each: count its matches on real current data (read-only, no writes), draw a random sample of at least 10 matches (all of them when fewer), label each against the trusted ground truth, and save the sample with labels to ${RUN}/prove/precision-<rule>.json (sample_path). Set enabled_at_ship to whether the shipped config turns the rule on. Return every rule; an empty list only when no such rule exists.`, { label: 'prove:precision', phase: 'Prove', schema: PRECISION })
       const lowRules = ((precision && precision.rules) || []).filter(r => r.enabled_at_ship && (r.sampled < Math.min(10, r.matches) || r.sampled === 0 || r.correct / r.sampled < PRECISION_TARGET))
       if (!precision) GAPS.push({ kind: 'pipeline', where: 'precision', severity: 'high', detail: 'the auto-apply precision check returned nothing' })
       else if (lowRules.length) {
         await step(`${CTX}
 PRECISION FIX: these auto-apply rules are enabled at ship but miss the ${Math.round(PRECISION_TARGET * 100)}% precision target on a labeled sample: ${JSON.stringify(lowRules)}. Tighten each rule (or ship it switched off, with the owner asked on a decision card), re-sample and re-label, and update ${RUN}/prove/precision-<rule>.json. Never loosen the labels to raise the number.`, { label: 'prove:precision-fix', phase: 'Prove', roles: ['simplify'] })
-        precision = await agent(`${CTX}
+        precision = await steered(`${CTX}
 AUTO-APPLY PRECISION (re-check). Same as before: every auto-apply rule, matches on real data, a fresh random sample of at least 10 labeled against the trusted ground truth, enabled_at_ship.`, { label: 'prove:precision:recheck', phase: 'Prove', schema: PRECISION })
       }
     }
@@ -1618,7 +1645,7 @@ AUTO-APPLY PRECISION (re-check). Same as before: every auto-apply rule, matches 
     if (smokeOk && precisionOk) {
       const h2 = await costGate('pipeline-batch', 'ONE batch of the real pipeline', 'Prove')
       if (h2) return h2
-      batch = await agent(`${CTX}
+      batch = await steered(`${CTX}
 ONE BATCH. Run exactly one batch on the real code path with the shipped config. Write every item with its output and verdict to ${RUN}/prove/batch-manifest.json (manifest). Report n, passed, provider-reported cost, tested_equals_shipped and agreement with the ground truth on the labeled items, against the decision bar in ${RUN}/prove/decision-bar.json (never move the bar).`, { label: 'prove:batch', phase: 'Prove', schema: RUNCHECK })
       if (batch) SPENT_USD += batch.cost_usd || 0
       if (batch && batch.manifest) spot = await spotCheck(batch.manifest, 'pipeline batch outputs against ground truth', A.knownBad)
@@ -1673,7 +1700,7 @@ const verify = await gateLoop({
 let reviewPost = null
 if (TRACK === 'review') {
   const prs = Array.isArray(A.prs) ? A.prs : []
-  reviewPost = await agent(`${CTX}
+  reviewPost = await steered(`${CTX}
 POST THE REVIEW (review track). For each PR ${JSON.stringify(prs)}: post ONE review on the code host as the owner (gh api repos/<owner>/<repo>/pulls/<n>/reviews with event COMMENT or REQUEST_CHANGES, and a comments[] array with path, line and side for every finding that points at a changed line), built from the confirmed findings of this run in ${RUN}/ledger.json (code gate and verify; fixed ones say what the rebuilt branch changed, open ones say what to change). Plain words, no internal notes, no ticket jargon; never edit copy a teammate wrote. Do it without asking only when ${PROFILE} permits posting requested PR reviews (permissions.post_requested_pr_reviews); otherwise set not_permitted=true and write the exact review payloads to ${RUN}/review/pr-reviews.json. Read each review back after posting and return its URL and inline comment count.`, { label: 'review:post', phase: 'Verify', schema: POSTED })
   const posted = new Set(((reviewPost && reviewPost.posted) || []).filter(x => has(x.review_url)).map(x => x.pr))
   const unposted = prs.filter(p => !posted.has(p))
@@ -1692,7 +1719,7 @@ if (TRACK === 'ops' && gatesOk && !NO_SHIP) {
     phase('Ship')
     const h = await costGate('ops-run', `the real run in ${RUN}/live/dry-run.json (zero if it makes no paid calls)`, 'Ship')
     if (h) return h
-    opsRun = await agent(`${CTX}
+    opsRun = await steered(`${CTX}
 OPS REAL RUN (G16). The owner approved the dry run in ${RUN}/live/dry-run.json. Back up every item first (path in backup_path). Then write ONE item at a time, inside the approved scope only, with rollback ready; read the event and skip logs before calling anything broken; stop at the first failure and roll that item back. Then recount with the planned query: expected vs actual. Template edits keep transactional or system status. Write the full log to ${RUN}/live/ops-run.json.`, { label: 'ops:real-run', phase: 'Ship', schema: OPS })
     if (opsRun && opsRun.log_path) opsRun.spot = await spotCheck(opsRun.log_path, 'written items against the dry run and the source data', A.knownBad)
   }

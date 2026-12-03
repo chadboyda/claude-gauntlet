@@ -23,6 +23,8 @@
 //     keeps its own skill, and a "<placeholder>" value counts as unmapped.
 // 11. Build self-test under a mock runtime: an owner answer keeps the resume cache for every step before its stage,
 //     fixable spec findings never end the run at spec, and an owner finding always gets a decision card.
+// 15. Steering self-test: every agent prompt opens with the steer.md preamble, the steer gate runs fresh before packaging
+//     and never lets an open owner steer block reach a PASS, and steer.py files each block once (see the block below).
 //  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
 //     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
 import { readFileSync, readdirSync, writeFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs'
@@ -135,6 +137,9 @@ for (const f of files) {
     const line = body.slice(body.lastIndexOf('\n', m.index) + 1, body.indexOf('\n', m.index))
     if (!/Never open|never open|\(no open|no `open`/.test(line)) errs.push(`a prompt opens something on the owner's screen: ${line.trim().slice(0, 100)}`)
   }
+  // 15. every agent call goes through steered(), the one helper that adds the steer.md preamble
+  const bare = [...body.matchAll(/(?<![\w.$])agent\(/g)].filter(m => !/^function steered\(/.test(body.slice(body.lastIndexOf('\n', m.index) + 1)))
+  if (bare.length) errs.push(`${bare.length} agent() call(s) bypass steered() (first at line ${body.slice(0, bare[0].index).split('\n').length})`)
   const b = src.indexOf(CORE_BEGIN), e = src.indexOf(CORE_END)
   if (b < 0 || e < 0) errs.push('core block markers missing')
   else cores[f] = src.slice(b, e + CORE_END.length)
@@ -585,6 +590,89 @@ else {
     else console.log('ok   stable-prompt self-test: settings file keeps prompts stable, stop answers keep the cache, saved intake, answered constraints, owned measures')
     if (dbad.length) { failed++; console.log(`FAIL design self-test:\n  - ${dbad.join('\n  - ')}`) }
     else console.log('ok   design self-test: proof repair, stuck checks go to the owner, frame answers keep the cache, feedback preview lands early')
+  }
+  // 15. Mid-run steering (steer.py), under the same mock runtime and on a real temp run folder:
+  //   a. every agent prompt in every template starts with the one steering preamble, naming its own label;
+  //   b. a feedback round points the preamble at its own round's notes.json, and the auditor counts steered items in scope;
+  //   c. the steer check runs before the package step, fresh on each invocation, without changing any earlier prompt;
+  //   d. an open block gets one fix pass, and a block still open after it is a high gap, never a PASS;
+  //   e. steer.py itself: add, fold once under a lock with the next id, acknowledge, done, check.
+  {
+    const tbad = []
+    const PRE = 'OWNER STEERING ('
+    const gatePass = (label, prompt, opts) => (/^gate:/.test(label) ? { ...val(opts.schema), score: 9, pass: true } : undefined)
+    for (const f of files) {
+      const src = readFileSync(join(dir, f), 'utf8').replace(/^export const meta =/, 'const meta =')
+      const args = { goal: 'selftest steer goal', runDir: '/nonexistent/selftest-steer', quiet: true, variants: 1, repos: [{ key: 'app', path: '/nonexistent/app', base: 'main' }] }
+      const r = await run(args, { src, stop: l => l === 'package' })
+      if (r.calls.length < 3) tbad.push(`${f}: the mock run stopped after ${r.calls.length} call(s)`)
+      const off = r.calls.filter(c => !c.key.startsWith(PRE) || !c.key.includes(`--agent "${c.label}"`))
+      if (off.length) tbad.push(`${f}: ${off.length} agent prompt(s) lack the steering preamble for their own label (first: ${off[0].label})`)
+    }
+    const dsrc = readFileSync(join(dir, 'design-gauntlet.js'), 'utf8').replace(/^export const meta =/, 'const meta =')
+    const DB = { goal: 'selftest steer design', runDir: '/nonexistent/selftest-steer', quiet: true, variants: 1 }
+    {
+      const RD = '/nonexistent/selftest-steer/feedback/round-3'
+      const r = await run({ ...DB, feedback: [{ note: 'selftest owner note' }] }, {
+        src: dsrc, stop: l => l.startsWith('fix:feedback'),
+        respond: (label, prompt, opts) => (label === 'feedback:intake' ? { round_dir: RD, notes: [{ id: 'n1', quote: 'q', restated: 'r', aspects: ['a'], touch: ['t'] }] } : gatePass(label, prompt, opts)),
+      })
+      const ap = r.calls.find(c => c.label === 'feedback:apply'), au = r.calls.find(c => c.label === 'gate:feedback:feedback-notes:r1')
+      if (!ap || !ap.key.includes(`--notes ${RD}/notes.json`)) tbad.push('feedback round: the apply step is not pointed at the round\'s own notes.json')
+      if (!au || !/steered notes[^\n]*are in scope/.test(au.key)) tbad.push('feedback auditor: steered touch items are not counted as in scope')
+    }
+    {
+      const toEnd = (args, over = {}) => run(args, { src: dsrc, respond: (label, prompt, opts) => (over[label] ? over[label](label, prompt, opts) : gatePass(label, prompt, opts)) })
+      const a = await toEnd({ ...DB, invocation: 'selftest-1' }), b = await toEnd({ ...DB, invocation: 'selftest-2' })
+      const ia = a.calls.findIndex(c => c.label === 'steer:check'), ib = b.calls.findIndex(c => c.label === 'steer:check')
+      const pk = a.calls.findIndex(c => c.label === 'package')
+      if (a.error) tbad.push(`steer gate: the run threw: ${a.error.message}`)
+      else if (ia < 0 || pk < 0 || ia > pk) tbad.push('steer gate: no steer check before the package step')
+      else {
+        if (a.calls[ia].key === b.calls[ib].key) tbad.push('steer gate: the steer check does not re-run on a new invocation')
+        const k = a.calls.slice(0, ia).findIndex((c, i) => !b.calls[i] || c.key !== b.calls[i].key)
+        if (k >= 0 || ia !== ib) tbad.push(`steer gate: a new invocation changed call ${k + 1} before the steer check, so a resume would not replay it`)
+        if (a.calls.some(c => c.label === 'steer:fix')) tbad.push('steer gate: a clean check still ran a fix pass')
+      }
+      const open = { exit_code: 1, missing: [{ block: '2026-12-03T15:35:00-06:00', problems: ['no step recorded applying it'] }] }
+      const once = await toEnd(DB, { 'steer:check': () => open })
+      if (!once.calls.some(c => c.label === 'steer:fix' && c.key.includes('2026-12-03T15:35:00-06:00'))) tbad.push('steer gate: an open block got no fix pass')
+      if (((once.result && once.result.gaps) || []).some(g => g.kind === 'steer')) tbad.push('steer gate: a block the fix pass applied is still a gap')
+      const stuck = await toEnd(DB, { 'steer:check': () => open, 'steer:check:again': () => open })
+      if (!((stuck.result && stuck.result.gaps) || []).some(g => g.kind === 'steer' && g.severity === 'high')) tbad.push('steer gate: a block still open after the fix pass is not a high gap')
+      if (stuck.result && ['PASS', 'PASS_WITH_RESIDUALS'].includes(stuck.result.status)) tbad.push(`steer gate: delivered ${stuck.result.status} with a steer block open`)
+    }
+    {
+      const sd = mkdtempSync(join(tmp, 'steer-'))
+      const steer = (...a) => { try { return { code: 0, out: execFileSync('python3', [join(here, 'steer.py'), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) } } catch (e) { return { code: e.status, out: `${e.stdout || ''}${e.stderr || ''}` } } }
+      const rd = join(sd, 'feedback', 'round-5')
+      execFileSync('mkdir', ['-p', rd])
+      writeFileSync(join(rd, 'notes.json'), JSON.stringify([{ id: 'fb5-19', quote: 'earlier' }]))
+      writeFileSync(join(sd, 'brief.md'), '# Brief\n')
+      writeFileSync(join(sd, 'ask.md'), 'the ask\n')
+      const at = '2026-12-03T15:35:00-06:00'
+      steer(sd, 'i keep hearing the same 5 | clips', '--at', at)
+      const dup = JSON.parse(steer(sd, 'a second note', '--at', at).out || '{}')
+      if (dup.block === at) tbad.push('steer.py: two blocks got the same header time')
+      if (steer('check', sd).code !== 1) tbad.push('steer.py: check passed with unfiled blocks')
+      const pend = JSON.parse(steer('pending', sd, '--agent', 'build').out || '[]')
+      if (pend.length !== 2 || pend[0].quote !== 'i keep hearing the same 5 | clips') tbad.push('steer.py: pending does not list both blocks with the verbatim quote')
+      const fold = (agent, extra = []) => steer('fold', sd, '--notes', join(rd, 'notes.json'), '--block', at, '--agent', agent, ...extra)
+      const f1 = JSON.parse(fold('build', ['--restated', 'vary the voice', '--touch', 'show.js take selection']).out || '{}')
+      fold('judge')
+      const notes = JSON.parse(readFileSync(join(rd, 'notes.json'), 'utf8'))
+      if (f1.id !== 'fb5-20' || notes.filter(n => n.steer === at).length !== 1) tbad.push(`steer.py: fold did not file the block once with the next id (got ${f1.id}, ${notes.length} notes)`)
+      if (!readFileSync(join(sd, 'brief.md'), 'utf8').includes(`steered ${at} (fb5-20): show.js take selection`)) tbad.push('steer.py: fold did not add the touch item to brief.md marked steered')
+      if (!readFileSync(join(sd, 'ask.md'), 'utf8').includes(`## steer | owner | ${at} | steer.md`)) tbad.push('steer.py: add did not mirror the block into ask.md')
+      const acks = readFileSync(join(sd, 'steer-ack.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      if (!acks.some(x => x.agent === 'build' && x.round === '5') || !acks.some(x => x.agent === 'judge')) tbad.push('steer.py: acknowledgements lack {block, round, agent}')
+      if (JSON.parse(steer('pending', sd, '--agent', 'build').out || '[]').some(b => b.at === at)) tbad.push('steer.py: pending still lists a block the agent acknowledged')
+      steer('done', sd, '--block', at, '--agent', 'build', '--evidence', 'rotated the intro take per visit in show.js')
+      const left = JSON.parse(steer('check', sd).out || '{}')
+      if ((left.missing || []).length !== 1 || left.missing[0].block === at) tbad.push('steer.py: check does not clear an applied block or keep the open one')
+    }
+    if (tbad.length) { failed++; console.log(`FAIL steering self-test:\n  - ${tbad.join('\n  - ')}`) }
+    else console.log('ok   steering self-test: every prompt reads steer.md first, feedback rounds file steers in their own notes, the steer gate runs fresh before packaging and never delivers an open block, steer.py files each block once')
   }
 }
 rmSync(tmp, { recursive: true, force: true })

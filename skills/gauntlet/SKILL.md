@@ -131,7 +131,7 @@ Template-specific args (repos, approved mock, angles, readers, pick) are documen
    - `NEEDS_OWNER`: ask the one-line question (or send the decision cards the domain gate produced), append a card's answer to `ask.md` as a `## answer | owner | <its at> | card <id>` block (a reply to a one-line question with no card goes in as a `## follow-up | owner | <ISO time> | <link>` block), re-invoke with `reading` or `answers` (each answer with its `at`).
    - `AWAITING_PICK`: show the numbered art sheet, or the directions when the owner proxy was not trusted (`reason` says why), take the pick, re-invoke with `resumeFromRunId` and `pick`.
    - `AWAITING_COST_OK`: tell the owner the measured cost the result gives (step, units, total). On OK, re-invoke with `resumeFromRunId` and `costOk: ["<step>"]`. Never pass `costOk` before the owner has seen the number.
-   - `STEER`: new owner or stakeholder input changes the work. It is already in `ask.md`; edit `workflow.js` if the steps change and re-invoke with `resumeFromRunId`.
+   - `STEER`: new owner or stakeholder input changes the work. It is already in `ask.md`; a plain owner note goes in with `steer.py` instead (see "Steering a running run"); edit `workflow.js` if the steps change and re-invoke with `resumeFromRunId`.
    - `HELD` (build): waiting on a deploy slot, the freeze calendar, the owner's OK for an ops real run, or (strict risk class) the owner's OK on the annotated preview. The run already sent the owner a PREVIEW, built a "Ship it?" decision card and registered a tracked resume task. Re-invoke with `resumeFromRunId` and `ownerApproved: true` on the owner's OK, with `opsApproved: true` after a yes to the dry-run counts, or at `wait_until` for a slot. A strict hold never reports `PASS`.
    - `PASS` / `PASS_WITH_RESIDUALS`: run the self-audit (section 9), then deliver. `owner_pick` set means the proxy was not trusted: present it for the owner's approval, never as a pass.
    - `BLOCKED`: deliver the residual list with evidence, the process `gaps` and the decision cards the run produced. A real high finding held open at the cap is a correct `BLOCKED`, not a broken gate. The build track stops at `spec` only when a spec finding of blocking severity needs the owner, and then always with a card; spec findings the run can fix are carried into the build as spec checks that the code gate verifies.
@@ -141,7 +141,20 @@ Template-specific args (repos, approved mock, angles, readers, pick) are documen
    - A `/gauntlet feedback` round re-uses the run's saved `<run>/intake.json` (written by the first intake) instead of a second history pass; with no saved intake it runs the full intake. Answers to cards stamped `feedback` apply at the start of the next feedback round, and answers stamped `stop` (blocking residuals, the owner-approval card) apply just before the main gate on every track. A stage that does not run in this mode hands its answers on: a feedback round applies every staged answer at its start, and a full run applies `feedback` answers with `stop`. The audit records any answer still never applied as a high gap.
    - The step that applies answers also settles every constraint the answered card names (its `items` in `cards.json`, or `card` on the constraint) and proves it with `constraints-check.py --answered-only`; a constraint left open is a high gap.
 
-**Steering mid-run**: append the new instruction to `ask.md`, edit `workflow.js` in the run folder, and re-invoke with `resumeFromRunId`; finished phases come back from the cache. Never message running workflow agents.
+**Steering a running run.**
+
+When the owner adds a note while a run is going, pass it in with `steer.py`, word for word:
+
+```
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/steer.py <runDir> "<the owner's words, verbatim>"
+```
+
+- It appends a `## steer | owner | <ISO time with offset>` block to `<runDir>/steer.md` (append-only) and mirrors it into `ask.md`. Use `-` as the note to read it from stdin.
+- The note takes effect at the next agent step, so the owner never waits for a round to end. Every agent prompt the templates build starts with one steering preamble: read `steer.md`, file each block that agent has not acknowledged into the current round's `notes.json` (next id, verbatim quote, `steer` set to the block time) with its touch items in `brief.md` marked steered, record the acknowledgement in `steer-ack.jsonl`, then apply it (`steer.py done`) or judge against it. The feedback auditor counts steered touch items as in scope.
+- Before packaging, the steer gate runs `steer.py check`: every block must be filed, acknowledged and applied. An open block gets one fix pass; a block still open after that is a high gap, so the run never delivers a PASS with a note unaddressed. Run `steer.py check <runDir>` yourself before any report too; if it exits 1, resume.
+- Use `steer.py`, never a message to workflow agents (a message to a busy agent is lost or starts a duplicate), never a new run, and never hand edits to `brief.md` or `notes.json`.
+- Resume: the preamble is the same text on every call, so a resumed run still replays its cache; the first live step picks up any block added while it was stopped, and the steer gate re-checks fresh on each invocation (pass a new `invocation`). Only new runs and runs resumed from an updated template have the inbox: never swap a running run's `workflow.js`.
+- When the steps themselves must change (a new phase, not a new note), append the instruction to `ask.md`, edit `workflow.js` in the run folder while the run is stopped, and re-invoke with `resumeFromRunId`.
 
 **Nothing opens on the owner's screen except through `scripts/open-review.py`.** Agents and the orchestrator never run `open`, `xdg-open` or `osascript`. Previews and the review page are files; after `report-check.py` exits 0, the orchestrator runs `open-review.py <run> --profile <profile>` once. A quiet run (`--quiet`, `--smoke` or `--test`, `GAUNTLET_NO_OPEN`, or a headless `claude -p` / SDK session) passes `quiet: true` to the template: the milestone preview step is skipped (nothing written, sent or opened), and `open-review.py` opens nothing.
 
@@ -270,6 +283,7 @@ Deterministic checks the templates call; agents run them instead of eyeballing.
 - **`provenance-check.py`**: every generated image under `art/` logged with model, provider and cost; `banned_model_hits` 0.
 - **`yield-check.py`**: share of batch items with a passing output against the yield target (default 80%).
 - **`check-workflows.mjs`**: validate templates (parse, pure `meta`, phases, identical core block, helpers exist).
+- **`steer.py`**: the steering inbox: `steer.py <runDir> "<note>"` appends an owner block to `steer.md`; agents use `pending`, `fold` and `done`; `check` exits 1 while any block is not filed, acknowledged and applied.
 - **`portability_scrub.py`**: grep files and git history for personal or company terms before any push of a plugin or skill.
 
 ### Configuration
