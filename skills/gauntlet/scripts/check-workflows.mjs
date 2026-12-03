@@ -384,6 +384,31 @@ else {
       if (!r.logs.some(m => /stuck checks to the owner: measure-lint_hits/.test(m))) dbad.push('stuck check: the unmoved lint_hits check was not handed to the owner')
       if (!r.logs.some(m => /^design: BLOCKED .*found 1 = fixed 0 \+ refuted 0 \+ deferred 1 \+ open 0/.test(m))) dbad.push('stuck check: the same failing check was not one deferred finding across rounds: ' + r.logs.filter(m => /^design: /.test(m)).join(' / '))
     }
+    // b2. stuck needs two flat fix rounds in a row: 100 -> 90 -> 90 is one flat round, never stuck; and a check that
+    //     passed and fails again starts over (5 -> 5 -> 0 -> 5 is open, not stuck)
+    const series = (vals, extra = {}) => run({ ...DBASE, maxRounds: 4 }, {
+      src: dsrc, stop: l => l === 'load:gate:verify:r1' || l.startsWith('gate:verify:'),
+      respond: (label, prompt, opts) => {
+        const m = /^gate:design:(.+):r(\d)$/.exec(label)
+        if (m && m[1] === 'readability') return passing(label, prompt, opts, { measures: { lint_hits: vals[Number(m[2]) - 1] } })
+        if (m && m[1] === 'owner-rubric' && extra.owner) return passing(label, prompt, opts, { score: extra.owner })
+        return limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts) : undefined)
+      },
+    })
+    {
+      const r = await series([100, 90, 90, 90])
+      const r3 = r.logs.find(m => /^design r3:/.test(m)) || ''
+      if (r.error) dbad.push(`one flat round: the run threw: ${r.error.message}`)
+      else if (!r3) dbad.push('one flat round: the design gate never reached round 3')
+      else if (/stuck checks/.test(r3)) dbad.push('one flat round (100 -> 90 -> 90) already marked the check stuck')
+    }
+    {
+      const r = await series([5, 5, 0, 5], { owner: 5 })
+      const end = r.logs.find(m => /^design: /.test(m) && /found/.test(m)) || ''
+      if (r.error) dbad.push(`regression: the run threw: ${r.error.message}`)
+      else if (!r.logs.some(m => /^design r4:/.test(m))) dbad.push('regression: the design gate never reached round 4')
+      else if (!/deferred 0 \+ open 1/.test(end)) dbad.push(`regression: a check that passed and failed again went to the owner without fresh fix rounds (${end})`)
+    }
     {
       const stopAt = l => l === 'load:gate:domain:r1' || l.startsWith('gate:domain:')
       const plain = await run(DBASE, { src: dsrc, stop: stopAt })
@@ -408,6 +433,15 @@ else {
       })
       const pv = r.calls.findIndex(c => c.label === 'preview:feedback-fixes')
       if (pv < 0) dbad.push('feedback preview: no preview was sent after the safety lenses passed')
+      const held = await run({ ...DBASE, quiet: false, feedback: [{ note: 'selftest owner note' }] }, {
+        src: dsrc, stop: l => l.startsWith('fix:feedback'),
+        respond: (label, prompt, opts) => {
+          if (label === 'feedback:intake') return { round_dir: '/nonexistent/selftest-design/feedback/round-1', notes: [{ id: 'n1', quote: 'selftest owner note', restated: 'r', aspects: ['a'], touch: ['t'] }] }
+          if (/^gate:feedback:nothing-lost:/.test(label)) return passing(label, prompt, opts, { measures: { open_constraints: 3 } })
+          return limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts, /owner-rubric/.test(label) ? { score: 5 } : {}) : undefined)
+        },
+      })
+      if (held.calls.some(c => c.label === 'preview:feedback-fixes')) dbad.push('feedback preview: sent while nothing-lost still had open constraints')
       const apply = r.calls.find(c => c.label === 'feedback:apply')
       if (!apply || !/REQUIRED SKILLS[^\n]*measure =/.test(apply.key)) dbad.push('feedback apply: the apply step does not owe the measure role')
     }

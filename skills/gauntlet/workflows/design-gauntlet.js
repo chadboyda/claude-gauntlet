@@ -580,26 +580,34 @@ Raise NEW findings only with evidence (file:line, PNG path, log line or quote), 
       const l = lenses[i]
       ;(v.findings || []).forEach(f => fresh.push({ ...f, id: `${l.key}-r${round}-${f.id}`, lens: l.key, round, status: 'open' }))
       // a missing required field or a failed hard measure is a finding, not a note. It keeps one id across rounds, so
-      // a check that still fails is the same finding, not a new one each round. A measure that two fix rounds did not
-      // move at all is stuck: it goes to the owner (deferred, still blocking PASS) instead of buying another fix round
-      // and full panel (2026-12-03: words_total 3588 -> 3720 and off_palette 705 -> 796 under a touch-list that forbade
-      // the cuts; one try is too few: phone_screens 49 -> 49 passed on the second). A check that passes again is fixed,
-      // checked mechanically.
+      // a check that still fails is the same finding, not a new one each round. flat counts the fix rounds in a row that
+      // left its value unmoved (a move resets it); at 2 the check is stuck and goes to the owner (deferred, still blocking
+      // PASS) instead of buying another fix round and full panel (2026-12-03: words_total 3588 -> 3720 and off_palette
+      // 705 -> 796 under a touch-list that forbade the cuts; one flat round is too few: phone_screens 49 -> 49 passed on
+      // the next). A check that passes again is fixed, checked mechanically; one that fails again after passing starts
+      // over with fresh fix rounds.
       const failing = new Set()
       lensChecks(l, v).forEach(c => {
         const id = `${l.key}-req-${c.key}`
         failing.add(id)
         const old = ledger.get(id)
-        if (!old) { fresh.push({ id, check: c.key, value: c.value, tries: 0, severity: 'high', where: o.target, evidence: `lens ${l.key} round ${round}`, problem: `hard check failed: ${c.text}`, fix: 'make the check pass on the artifact itself', lens: l.key, round, status: 'open' }); return }
+        if (!old) { fresh.push({ id, check: c.key, value: c.value, tries: 0, seen: 0, flat: 0, severity: 'high', where: o.target, evidence: `lens ${l.key} round ${round}`, problem: `hard check failed: ${c.text}`, fix: 'make the check pass on the artifact itself', lens: l.key, round, status: 'open' }); return }
         const numeric = c.value !== null && old.value !== null && old.value !== undefined
         const moved = numeric && (c.up ? c.value > old.value : c.value < old.value)
         old.problem = `hard check failed: ${c.text}`
         old.evidence = `lens ${l.key} round ${round}`
         old.verified_by = `${l.key}:r${round}`
-        if (old.status !== 'deferred') {
-          if (numeric && !moved && old.tries >= 2) { old.status = 'deferred'; old.stuck = true; old.note = `stuck: ${old.tries} fix round(s) did not move it (${old.value} -> ${c.value}); it needs the owner's call or a different approach` }
+        if (['fixed', 'refuted'].includes(old.status)) {
+          // it passed before and fails again: a regression gets fresh fix rounds before it can go to the owner
+          Object.assign(old, { status: 'open', stuck: false, tries: 0, seen: 0, flat: 0, note: `failed again after passing (now ${c.value === null ? 'failing' : c.value})` })
+        } else if (old.status !== 'deferred') {
+          const fixRan = (old.tries || 0) > (old.seen || 0)
+          if (moved) old.flat = 0
+          else if (numeric && fixRan) old.flat = (old.flat || 0) + 1
+          if (old.flat >= 2) { old.status = 'deferred'; old.stuck = true; old.note = `stuck: ${old.flat} fix rounds in a row left it unmoved (now ${c.value}); it needs the owner's call or a different approach` }
           else { old.status = 'open'; old.note = numeric ? `${old.value} -> ${c.value}, still failing` : (old.note || '') }
         }
+        old.seen = old.tries || 0
         old.value = c.value
       })
       ledger.forEach(f => { if (f.lens === l.key && f.check && !failing.has(f.id) && !['fixed', 'refuted'].includes(f.status)) { f.status = 'fixed'; f.verified_by = `${l.key}:r${round} (the check passes)` } })
@@ -989,9 +997,8 @@ Return a short summary of the change per note.`, { label: `feedback:apply${tag}`
     // before anything reached the owner). The preview shows only those gated pieces and says what is still checked.
     onRound: async ({ round, got, clean }) => {
       if (previewed) return
-      const nl = got.find(x => x.key === NL.key)
-      const kept = !!nl && ['missing_headings', 'missing_protected', 'protected_rows_lost'].every(n => { const m = ((nl.v && nl.v.measures) || []).find(z => z.name === n); return !!m && !measureProblem(n, m) })
-      if (!clean(FB_LENS.key) || !clean(VERIFY.render.key) || !kept) return
+      // every safety lens fully clean, nothing-lost included (headings, protected facts, backup dates, constraints)
+      if (!clean(FB_LENS.key) || !clean(VERIFY.render.key) || !clean(NL.key)) return
       previewed = true
       await milestonePreview(`feedback fixes${tag}`, [`${RD}/diff.html: one before/after per note with its quote; every note addressed, nothing lost and render lint clean in re-gate round ${round}`], 'the taste judges are still re-checking the whole design; their scores and any residuals follow with the full result')
     },

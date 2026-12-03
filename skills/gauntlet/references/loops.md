@@ -17,7 +17,7 @@ The loop turns findings into a verified result or an exact list of what is left.
 - After one flat round, the next fix round is a **REFRAME**: bring new input (real data, a new lens, first principles, the recipient's real numbers, an exemplar not yet used) and restructure the weakest parts instead of patching. A layout restructure alone has not lifted a plateau; new input has.
 - After two flat rounds, stop.
 - Stop early when every remaining blocker needs an owner decision.
-- A hard check (a required field or a named measure) keeps one finding id across rounds. A measure that two fix rounds did not move at all (same value or worse) is **stuck**: it goes to the owner as a deferred finding, still blocking `PASS`, and gets a decision card instead of another fix round and full re-judge. A measure that moved but still fails stays open. A check that passes again is closed by the check itself, never by a judge's say-so.
+- A hard check (a required field or a named measure) keeps one finding id across rounds. A measure that two fix rounds in a row left unmoved (same value or worse; any move resets the count) is **stuck**: it goes to the owner as a deferred finding, still blocking `PASS`, and gets a decision card instead of another fix round and full re-judge. A measure that moved but still fails stays open. A check that passes again is closed by the check itself, never by a judge's say-so; if it fails again later, it starts over with fresh fix rounds.
 
 ```js
 // per round
