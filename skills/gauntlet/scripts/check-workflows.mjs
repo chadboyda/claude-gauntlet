@@ -226,7 +226,7 @@ else {
   }
   const ids = p => [...String(p.split('\nFindings:\n')[1] || '').matchAll(/"id":"([^"]+)"/g)].map(m => m[1])
   // run the template until stop(label) is true (the stopping call and every later one throw); returns calls and result
-  async function run(args, { stop = () => false, respond = () => undefined } = {}) {
+  async function run(args, { stop = () => false, respond = () => undefined, src: script = body } = {}) {
     const calls = [], logs = []
     let halted = false
     const agent = async (prompt, opts = {}) => {
@@ -243,7 +243,7 @@ else {
     const parallel = async thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(swallow)))
     const pipeline = async (items, ...stages) => Promise.all(items.map(async (x, i) => { let v = x; for (const s of stages) { try { v = await s(v, x, i) } catch (e) { return swallow(e) } } return v }))
     const budget = { total: null, spent: () => 0, remaining: () => Infinity }
-    const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'budget', 'workflow', `return (async () => {\n${body}\n})()`)
+    const fn = new Function('args', 'agent', 'parallel', 'pipeline', 'phase', 'log', 'budget', 'workflow', `return (async () => {\n${script}\n})()`)
     let result = null, error = null
     try { result = await fn(args, agent, parallel, pipeline, () => {}, m => logs.push(m), budget, async () => null) } catch (e) { if (!/selftest: stop/.test(String(e && e.message))) error = e }
     if (!error && errors.length) error = errors[0]
@@ -345,6 +345,75 @@ else {
   }
   if (bad.length) { failed++; console.log(`FAIL build self-test:\n  - ${bad.join('\n  - ')}`) }
   else console.log('ok   build self-test: answers keep the resume cache before their stage; fixable spec findings never block; owner findings always get a card')
+  // 12. Design self-test (token waste, 2026-12-03 audit), under the same mock runtime:
+  //   a. G1 proof repair: a step whose skill proof is missing is repaired on its own output (label :proof, the earlier
+  //      result in the prompt, "Do NOT redo"), never rebuilt from scratch with a :rerun.
+  //   b. a hard check that a fix round does not move is stuck: it goes to the owner (deferred, still blocking) and the
+  //      gate stops instead of buying another fix round and full panel.
+  //   c. answers to the domain-model cards (stage "frame") keep intake and ground truth cached.
+  //   d. a feedback round sends its preview as soon as the safety lenses pass, before the fixer's next round, and its
+  //      apply step owes measure, so the audit never remedies it.
+  if (!files.includes('design-gauntlet.js')) { failed++; console.log('FAIL design self-test: design-gauntlet.js is missing') }
+  else {
+    const dbad = []
+    const dsrc = readFileSync(join(dir, 'design-gauntlet.js'), 'utf8').replace(/^export const meta =/, 'const meta =')
+    const MIN1 = new Set(['rendered_in_real_page', 'added_height_measured', 'real_data', 'desktop_first', 'arrived', 'pages_checked'])
+    // every gate lens passes cleanly unless over() overrides its measures or score
+    const passing = (label, prompt, opts, over = {}) => {
+      const fields = ((/Required fields: ([^.]+)\./.exec(prompt) || [])[1] || '').split(',').map(x => x.trim()).filter(Boolean)
+      const names = ((/Required measures \(name, value, limit, ok, cmd\): ([^.]+)\./.exec(prompt) || [])[1] || '').split(',').map(x => x.trim()).filter(Boolean)
+      const measures = names.map(n => ({ name: n, value: n in (over.measures || {}) ? over.measures[n] : (MIN1.has(n) ? 1 : 0), limit: 0, ok: true, cmd: 'selftest' }))
+      return { ...val(opts.schema), ...Object.fromEntries(fields.map(f => [f, '/selftest/review/sbs.png'])), measures, score: over.score ?? 9, pass: true }
+    }
+    const DBASE = { goal: 'selftest design goal', runDir: '/nonexistent/selftest-design', quiet: true, variants: 1 }
+    const limits = (label, prompt, opts) => (label.startsWith('brief-limits:') ? { ...val(opts.schema), exit_code: 0, limits: { words_total: 900, phone_screens: 6, off_palette: 0, pages_checked: 1 } } : undefined)
+    {
+      const r = await run(DBASE, { src: dsrc, stop: l => /:(proof|rerun)$/.test(l), respond: (label, prompt, opts) => (label === 'frame:intent' ? { ...val(opts.schema), summary: 'selftest brief written', files_written: ['/selftest/brief.md'], skills_invoked: [] } : undefined) })
+      const last = r.calls[r.calls.length - 1] || { label: '', key: '' }
+      if (last.label !== 'frame:intent:proof') dbad.push(`proof repair: a step with no skill proof was followed by ${last.label || 'nothing'}, not frame:intent:proof`)
+      else if (!last.key.includes('Do NOT redo') || !last.key.includes('selftest brief written')) dbad.push('proof repair: the repair prompt does not carry the earlier result or still asks for a rebuild')
+    }
+    {
+      const r = await run(DBASE, {
+        src: dsrc, stop: l => l === 'load:gate:verify:r1' || l.startsWith('gate:verify:'),
+        respond: (label, prompt, opts) => limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts, /^gate:design:readability:/.test(label) ? { measures: { lint_hits: 5 } } : {}) : undefined),
+      })
+      const rounds = new Set(r.calls.map(c => (/^gate:design:readability:r(\d)$/.exec(c.label) || [])[1]).filter(Boolean))
+      if (r.error) dbad.push(`stuck check: the run threw: ${r.error.message}`)
+      if (rounds.size !== 2) dbad.push(`stuck check: the design gate ran ${rounds.size} round(s) on a check no fix moved (want 2: find it, then see it did not move)`)
+      if (!r.logs.some(m => /stuck checks to the owner: measure-lint_hits/.test(m))) dbad.push('stuck check: the unmoved lint_hits check was not handed to the owner')
+      if (!r.logs.some(m => /design: BLOCKED \(owner\)/.test(m))) dbad.push('stuck check: the design gate did not stop for the owner')
+    }
+    {
+      const stopAt = l => l === 'load:gate:domain:r1' || l.startsWith('gate:domain:')
+      const plain = await run(DBASE, { src: dsrc, stop: stopAt })
+      const withAns = await run({ ...DBASE, answers: [answer('frame')] }, { src: dsrc, stop: stopAt })
+      const at = withAns.calls.findIndex(c => c.label === 'answers:frame')
+      if (at < 0) dbad.push('frame answers: no answers:frame step ran')
+      else {
+        const rest = [...withAns.calls.slice(0, at), ...withAns.calls.slice(at + 1)]
+        const k = rest.findIndex((c, i) => !plain.calls[i] || c.key !== plain.calls[i].key)
+        if (k >= 0 && k < at) dbad.push(`frame answers: adding one answer changed call ${k + 1} (${rest[k].label}) before the frame stage`)
+        const before = new Set(withAns.calls.slice(0, at).map(c => c.label))
+        for (const l of ['intake:history+premise', 'truth:domain']) if (!before.has(l)) dbad.push(`frame answers: ${l} does not come before the answers step`)
+      }
+    }
+    {
+      const r = await run({ ...DBASE, quiet: false, feedback: [{ note: 'selftest owner note' }] }, {
+        src: dsrc, stop: l => l.startsWith('fix:feedback'),
+        respond: (label, prompt, opts) => {
+          if (label === 'feedback:intake') return { round_dir: '/nonexistent/selftest-design/feedback/round-1', notes: [{ id: 'n1', quote: 'selftest owner note', restated: 'r', aspects: ['a'], touch: ['t'] }] }
+          return limits(label, prompt, opts) ?? (/^gate:/.test(label) ? passing(label, prompt, opts, /owner-rubric/.test(label) ? { score: 5 } : {}) : undefined)
+        },
+      })
+      const pv = r.calls.findIndex(c => c.label === 'preview:feedback-fixes')
+      if (pv < 0) dbad.push('feedback preview: no preview was sent after the safety lenses passed')
+      const apply = r.calls.find(c => c.label === 'feedback:apply')
+      if (!apply || !/REQUIRED SKILLS[^\n]*measure =/.test(apply.key)) dbad.push('feedback apply: the apply step does not owe the measure role')
+    }
+    if (dbad.length) { failed++; console.log(`FAIL design self-test:\n  - ${dbad.join('\n  - ')}`) }
+    else console.log('ok   design self-test: proof repair, stuck checks go to the owner, frame answers keep the cache, feedback preview lands early')
+  }
 }
 rmSync(tmp, { recursive: true, force: true })
 process.exit(failed ? 1 : 0)

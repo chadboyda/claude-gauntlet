@@ -294,10 +294,20 @@ REQUIRED SKILLS for this step (G1): ${roles.map(r => `${r} = ${sk(r)}`).join('; 
   if (o.model) ao.model = o.model
   let r = await agent(prompt + note, ao)
   let miss = r ? skillMiss(r.skills_invoked, roles, o.register) : roles
-  if (!r || miss.length) {
-    log(`G1: ${o.label} ${r ? `has no proof for ${miss.join(', ')}` : 'returned nothing'}; rerunning the step`)
+  if (!r) {
+    log(`G1: ${o.label} returned nothing; rerunning the step`)
     const again = await agent(`${prompt}${note}
-RERUN (G1): the previous run of this step ${r ? `did not invoke ${miss.join(', ')} with the required proof` : 'returned nothing'}. Do the whole step again, invoking every required skill through the Skill tool.`, { ...ao, label: `${o.label}:rerun` })
+RERUN (G1): the previous run of this step returned nothing. Do the whole step again, invoking every required skill through the Skill tool.`, { ...ao, label: `${o.label}:rerun` })
+    if (again) { r = again; miss = skillMiss(r.skills_invoked, roles, o.register) }
+  } else if (miss.length) {
+    // proof repair, not a rebuild: the work exists, only the missing skills' proof does not (2026-12-02: three
+    // hour-long design builds were rebuilt from scratch, 30M tokens, because a voice entry lacked its samples)
+    log(`G1: ${o.label} has no proof for ${miss.join(', ')}; repairing the proof on the work it made`)
+    const { skills_invoked: earlier, ...made } = r
+    const passing = (earlier || []).filter(e => e && !miss.includes(e.role))
+    const again = await agent(`${prompt}${note}
+PROOF REPAIR (G1). You already did this step. Its result (without skills_invoked): ${JSON.stringify(made)}
+These required roles have no valid proof: ${miss.map(m => `${m} = ${sk(m)} (proof: ${PROOF_HINT[m] || PROOF_HINT.default})`).join('; ')}. Do NOT redo or rebuild the work. Invoke each of these skills through the Skill tool now on the work this step produced, apply what each changes within this step's scope (re-render and open what it changes), and return the same result, updated for anything the skills changed, with skills_invoked holding these earlier entries unchanged plus one entry with full proof per role listed above: ${JSON.stringify(passing)}`, { ...ao, label: `${o.label}:proof` })
     if (again) { r = again; miss = skillMiss(r.skills_invoked, roles, o.register) }
   }
   if (!r) { GAPS.push({ kind: 'step', where: o.label, severity: 'high', detail: 'the step returned nothing twice' }); return null }
@@ -524,12 +534,21 @@ function measureProblem(n, m, limits) {
   if (m.ok === false) return `measure ${n}=${val}: the lens marked it failed`
   return null
 }
-function lensProblems(l, v) {
+// every failed hard check of a lens, keyed by the field or measure it is about, so the same check keeps one ledger id
+// across rounds; value is the measure's number when it has one, up is true when a higher value is better
+function lensChecks(l, v) {
   const p = []
-  ;(l.require || []).forEach(f => { const x = v[f]; if (x === false || !has(x)) p.push(`${f} missing or false`); else if (/side_by_side$/.test(f) && !(isArtifact(x) && /\.png$/i.test(String(x).trim()))) p.push(`${f} is not a PNG path (${String(x).slice(0, 60)}): make it with annotate.mjs --sbs`) })
-  ;(l.measures || []).forEach(n => { const m = (v.measures || []).find(z => z.name === n); if (!m) p.push(`measure ${n} not reported`); else { const why = measureProblem(n, m, l.limits); if (why) p.push(why) } })
+  ;(l.require || []).forEach(f => { const x = v[f]; if (x === false || !has(x)) p.push({ key: `field-${f}`, text: `${f} missing or false`, value: null }); else if (/side_by_side$/.test(f) && !(isArtifact(x) && /\.png$/i.test(String(x).trim()))) p.push({ key: `field-${f}`, text: `${f} is not a PNG path (${String(x).slice(0, 60)}): make it with annotate.mjs --sbs`, value: null }) })
+  ;(l.measures || []).forEach(n => {
+    const m = (v.measures || []).find(z => z.name === n)
+    if (!m) { p.push({ key: `measure-${n}`, text: `measure ${n} not reported`, value: null }); return }
+    const why = measureProblem(n, m, l.limits)
+    const rule = (l.limits && has(l.limits[n])) ? {} : (MEASURE_RULES[n] || {})
+    if (why) p.push({ key: `measure-${n}`, text: why, value: Number.isFinite(Number(m.value)) && m.value !== null && m.value !== '' ? Number(m.value) : null, up: has(rule.min) })
+  })
   return p
 }
+function lensProblems(l, v) { return lensChecks(l, v).map(c => c.text) }
 async function gateLoop(o) {
   // minCap: a gate whose findings the run can fix itself (a spec) keeps fixing past a small maxRounds or size s
   const cap = Math.max(o.minCap || 1, Math.min(CAP, o.cap || CAP))
@@ -555,7 +574,7 @@ Raise NEW findings only with evidence (file:line, PNG path, log line or quote), 
       const lk = lenses[i].key
       ;(v.prior_checks || []).forEach(c => {
         const f = ledger.get(c.id)
-        if (!f || f.lens !== lk) return
+        if (!f || f.lens !== lk || f.check) return   // hard checks are settled by the check itself, below
         f.status = c.fixed ? (f.disputed ? 'refuted' : 'fixed') : 'open'
         f.verified_by = `${lk}:r${round}`
         if (!c.fixed) f.note = `still open: ${c.evidence}`
@@ -566,8 +585,29 @@ Raise NEW findings only with evidence (file:line, PNG path, log line or quote), 
       if (!v) return
       const l = lenses[i]
       ;(v.findings || []).forEach(f => fresh.push({ ...f, id: `${l.key}-r${round}-${f.id}`, lens: l.key, round, status: 'open' }))
-      // a missing required field or a failed hard measure is a finding, not a note
-      lensProblems(l, v).forEach((p, k) => fresh.push({ id: `${l.key}-r${round}-req${k}`, severity: 'high', where: o.target, evidence: `lens ${l.key} round ${round}`, problem: `hard check failed: ${p}`, fix: 'make the check pass on the artifact itself', lens: l.key, round, status: 'open' }))
+      // a missing required field or a failed hard measure is a finding, not a note. It keeps one id across rounds, so
+      // a check that still fails is the same finding, not a new one each round. A measure that a fix round did not move
+      // at all is stuck: it goes to the owner (deferred, still blocking PASS) instead of buying another fix round and
+      // full panel (2026-12-03: words_total 3588 -> 3720 and off_palette 705 -> 796 under a touch-list that forbade
+      // the cuts). A check that passes again is fixed, checked mechanically.
+      const failing = new Set()
+      lensChecks(l, v).forEach(c => {
+        const id = `${l.key}-req-${c.key}`
+        failing.add(id)
+        const old = ledger.get(id)
+        if (!old) { fresh.push({ id, check: c.key, value: c.value, tries: 0, severity: 'high', where: o.target, evidence: `lens ${l.key} round ${round}`, problem: `hard check failed: ${c.text}`, fix: 'make the check pass on the artifact itself', lens: l.key, round, status: 'open' }); return }
+        const numeric = c.value !== null && old.value !== null && old.value !== undefined
+        const moved = numeric && (c.up ? c.value > old.value : c.value < old.value)
+        old.problem = `hard check failed: ${c.text}`
+        old.evidence = `lens ${l.key} round ${round}`
+        old.verified_by = `${l.key}:r${round}`
+        if (old.status !== 'deferred') {
+          if (numeric && !moved && old.tries > 0) { old.status = 'deferred'; old.stuck = true; old.note = `stuck: ${old.tries} fix round(s) did not move it (${old.value} -> ${c.value}); it needs the owner's call or a different approach` }
+          else { old.status = 'open'; old.note = numeric ? `${old.value} -> ${c.value}, still failing` : (old.note || '') }
+        }
+        old.value = c.value
+      })
+      ledger.forEach(f => { if (f.lens === l.key && f.check && !failing.has(f.id) && !['fixed', 'refuted'].includes(f.status)) { f.status = 'fixed'; f.verified_by = `${l.key}:r${round} (the check passes)` } })
     })
     if (o.refute && fresh.length) {
       const vv = await agent(`${CTX}
@@ -593,7 +633,10 @@ ${JSON.stringify(fresh.map(f => ({ id: f.id, severity: f.severity, where: f.wher
     const extraOk = o.extraPass ? o.extraPass(got) : true
     const count = s => all.filter(f => f.severity === s && LIVE.includes(f.status)).length
     history.push({ round, minScore, owner: ownerX ? ownerX.v.score : null, blocking: blockingOpen.length, missing, scores: got.map(x => [x.key, x.v.score]) })
-    log(`${o.name} r${round}: min ${minScore}${ownerX ? `, owner ${ownerX.v.score}${advisory.has(LENS.owner.key) ? ' (advisory)' : ''}` : ''}, open c/h/m/l ${['critical', 'high', 'medium', 'low'].map(count).join('/')}${missing ? `, ${missing} lens(es) returned nothing` : ''}`)
+    const stuck = all.filter(f => f.stuck && f.status === 'deferred')
+    log(`${o.name} r${round}: min ${minScore}${ownerX ? `, owner ${ownerX.v.score}${advisory.has(LENS.owner.key) ? ' (advisory)' : ''}` : ''}, open c/h/m/l ${['critical', 'high', 'medium', 'low'].map(count).join('/')}${missing ? `, ${missing} lens(es) returned nothing` : ''}${stuck.length ? `, stuck checks to the owner: ${stuck.map(f => f.check).join(', ')}` : ''}`)
+    // o.onRound: a caller hook after each judged round (the feedback round sends its preview once its safety lenses pass)
+    if (o.onRound) await o.onRound({ round, got, ledger: all, clean: key => { const x = got.find(g => g.key === key); return !!x && lensProblems(x.lens, x.v).length === 0 && !all.some(f => f.lens === key && isBlocking(f) && LIVE.includes(f.status)) } })
 
     if (missing === 0 && blockingOpen.length === 0 && minScore >= o.minScore && ownerOk && reqOk && extraOk) {
       status = all.some(f => LIVE.includes(f.status)) ? 'PASS_WITH_RESIDUALS' : 'PASS'
@@ -635,6 +678,7 @@ ${o.fixNote || ''}
 Findings:
 ${JSON.stringify(mine.map(f => ({ id: f.id, severity: f.severity, where: f.where, evidence: f.evidence, problem: f.problem, fix: f.fix })))}`, { label: `fix:${o.name}:${fx.key}:r${round}`, phase: 'Fix', schema: FIXREPORT, roles: o.fixRoles || [] })
     }))
+    todo.forEach(f => { if (f.check) f.tries = (f.tries || 0) + 1 })
     reports.filter(Boolean).forEach(rep => {
       ;(rep.fixed || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'pending'; f.note = x.how; if (f.kind === 'compliance') complianceFixed = true } })
       ;(rep.disputed || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'pending'; f.disputed = true; f.note = x.evidence } })
@@ -908,7 +952,7 @@ YIELD FIX (${what}): only ${y.passed} of ${y.n} items passed; the target is ${Ma
 
 // ---- /gauntlet feedback: one batched pass over the owner's notes, touch-list = the named aspects, then re-gate (#43, #46, #56, #111) ----
 const FBNOTES = { type: 'object', properties: { round_dir: { type: 'string' }, notes: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, quote: { type: 'string' }, restated: { type: 'string' }, aspects: { type: 'array', items: { type: 'string' } }, touch: { type: 'array', items: { type: 'string' } } }, required: ['id', 'quote', 'restated', 'aspects', 'touch'] } } }, required: ['round_dir', 'notes'] }
-// cfg: { deliverable, target, lenses[], fixRoles[], required[], minScore, ownerMin, extraPass, extraNote, applyNote,
+// cfg: { deliverable, target, lenses[], fixRoles[], applyRoles[] (the apply step's roles; default fixRoles), required[], minScore, ownerMin, extraPass, extraNote, applyNote,
 //        shipEach: one note at a time (apply, re-gate, afterGate) so each owner-requested fix ships as it lands,
 //        afterGate: async ({gate, roundDir, notes, tag}) -> {ship, base, residuals[], stop, why, handoffs[], cardItems[], next}
 //          runs after a passing re-gate (the build template ships here: pre-ship, deploy, live verify) }
@@ -930,8 +974,9 @@ FEEDBACK PASS. Apply every note in ${RD}/notes.json in ONE complete pass (never 
 Re-shoot every image any change affects (a copy change re-shoots every screen that shows that copy) with node ${TOOLS}/shoot.mjs, re-annotate with node ${TOOLS}/annotate.mjs, and open every PNG.
 Write ${RD}/diff.html, a self-contained page: for each note, the verbatim quote, the restatement, and what changed (before and after text, and before and after images side by side made with node ${TOOLS}/annotate.mjs --sbs from ${RD}/before/ and the new renders).
 ${cfg.applyNote || ''}
-Return a short summary of the change per note.`, { label: `feedback:apply${tag}`, phase: 'Fix', roles: cfg.fixRoles || [] })
+Return a short summary of the change per note.`, { label: `feedback:apply${tag}`, phase: 'Fix', roles: cfg.applyRoles || cfg.fixRoles || [] })
   const FB_LENS = { key: 'feedback-notes', measures: ['notes_unaddressed', 'changes_outside_touch', 'notes_without_diff'], who: `the feedback auditor. For each note in ${RD}/notes.json, check on the artifact itself (open the renders) that it is addressed as restated. Diff the deliverable against ${RD}/backup/ (python3 ${TOOLS}/text-audit.py headings and protected, plus a plain text diff): any change that is not on some note's touch list counts in changes_outside_touch. Check ${RD}/diff.html shows a before/after for every note (notes_without_diff). Report measures notes_unaddressed, changes_outside_touch and notes_without_diff, all limit 0.` }
+  let previewed = false
   const NL = { ...VERIFY.nothingLost, who: `${VERIFY.nothingLost.who} For this feedback round the backup is ${RD}/backup/ and the before captures are in ${RD}/before/.` }
   const gate = await gateLoop({
     name: `feedback${tag.replace(/:/g, '-')}`,
@@ -944,6 +989,17 @@ Return a short summary of the change per note.`, { label: `feedback:apply${tag}`
     fixRoles: cfg.fixRoles || [],
     fixNote: `Feedback round: change only the touch items in ${RD}/notes.json; update ${RD}/diff.html for every note you touch.`,
     cap: 2,
+    // the owner sees the fixes as soon as the safety lenses pass (every note addressed with a diff, nothing lost, render
+    // clean), instead of after the taste judges, the package and the audit (2026-12-03: fixes landed about an hour
+    // before anything reached the owner). The preview shows only those gated pieces and says what is still checked.
+    onRound: async ({ round, got, clean }) => {
+      if (previewed) return
+      const nl = got.find(x => x.key === NL.key)
+      const kept = !!nl && ['missing_headings', 'missing_protected', 'protected_rows_lost'].every(n => { const m = ((nl.v && nl.v.measures) || []).find(z => z.name === n); return !!m && !measureProblem(n, m) })
+      if (!clean(FB_LENS.key) || !clean(VERIFY.render.key) || !kept) return
+      previewed = true
+      await milestonePreview(`feedback fixes${tag}`, [`${RD}/diff.html: one before/after per note with its quote; every note addressed, nothing lost and render lint clean in re-gate round ${round}`], 'the taste judges are still re-checking the whole design; their scores and any residuals follow with the full result')
+    },
   })
   const after = (cfg.afterGate && gate.status !== 'BLOCKED') ? await cfg.afterGate({ gate, roundDir: RD, notes: fb.notes, tag }) : null
   const base = (after && after.base) || gate.status
