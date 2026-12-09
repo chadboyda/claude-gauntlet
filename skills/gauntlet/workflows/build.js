@@ -18,7 +18,7 @@ const A = args || {}
 const RUN = String(A.run || ''), OUT = String(A.out || `${RUN}/out`)
 const H = String(A.tools || '${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts'), PY = 'python3 H'
 const ROUNDS = Math.max(1, Math.min(4, Number(A.maxRounds) || DEFAULTS.rounds))
-const SK = { review: 'code-review', simplify: 'simplify', intent_evaluate: 'gauntlet:basic-intent-evaluate', ...Object.fromEntries('intent craft polish inclusion copy voice humanize diverge'.split(' ').map(k => [k, `gauntlet:basic-${k}`])), ...(A.skills || {}) }
+const SK = { review: 'code-review', simplify: 'simplify', intent_evaluate: 'gauntlet:basic-intent-evaluate', fortify: 'gauntlet:basic-polish', ...Object.fromEntries('intent craft polish inclusion copy voice humanize diverge'.split(' ').map(k => [k, `gauntlet:basic-${k}`])), ...(A.skills || {}) }
 if (!A.skills) log('no skills map: roles use gauntlet:basic-* stand-ins')
 const BASE = `RUN ${RUN}. Ask: ${RUN}/ask.md. More: ${RUN}/context.md (read only what you need). H = ${H}.
 - Read ${RUN}/steer.md first if it exists: the owner's newest notes win. Apply those your step touches, then python3 H/steer.py ack ${RUN} <n> --label <step> --how "<what>". Reviewers: an unfollowed note is a high finding.
@@ -27,8 +27,9 @@ const BASE = `RUN ${RUN}. Ask: ${RUN}/ask.md. More: ${RUN}/context.md (read only
 - Keep owner facts in ${RUN}/facts.json; invent no dates. Use named skills via the Skill tool.
 - Write under ${OUT}/<step>/ or the brief's worktree. Long commands: background plus Monitor. Read each PNG you make. Open nothing on the owner's screen.`
 const LENSES = {
-  intent: `${SK.intent_evaluate}: does it do the job the ask names, in the owner's words? Check each must-keep item and done_when.`,
+  intent: `${SK.intent_evaluate}: does it do the job the ask names, in the owner's words? Check each must-keep item and done_when. Visible: add a low finding 'UX health N/100'; a low score is a residual, never another round.`,
   taste: `${SK.craft} critique then audit of the real render, harsh, against the exemplars and the owner's taste words (quote them). Nothing visible: no findings.`,
+  states: `${SK.fortify}: every state (empty, loading, error, long text, 0 and huge numbers) works and reads well.`,
   polish: `${SK.polish} and ${SK.inclusion}: states, spacing, focus, keyboard, hit areas, motion, phone 390 and desktop 1440.`,
   code: `${SK.review} and ${SK.simplify} on the diff: real bugs, missing tests, silent failures, contract mismatches. High confidence only.`,
   correctness: 'Adversarial: try to make it give a wrong number, state or result; cross-check one number against the real source, read-only.',
@@ -70,8 +71,8 @@ async function intake(extra) {
   const r = await step('intake', `INTAKE: only you read the big context: ${RUN}/ask.md, ${JSON.stringify(A.sources || [])}, CLAUDE.md and memory files.
 - Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs); redo no done work.
 - Write ${RUN}/context.md (at most 10 KB, sourced excerpts) and ${RUN}/facts.json ([{fact, quote, source, keep: true}]: owner dates, numbers, names, promises, must-keep).
-- Settle open questions from the sources; log each (run.py call).
-- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, visible (anything a person sees changes), 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
+- Settle open questions from the sources; log each (run.py call). Visible work: run intent's context mode as a Skill call (reuse docs/design/INTENT-CONTEXT.md) and put users, constraints and success in the brief.
+- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, visible (anything a person sees changes), 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only; states: stateful UI only; polish: UI that ships), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
   setBrief(r || { brief: `${B.brief} (no intake: read ask.md)` })
 }
 function lenses(dflt) {   // 2-4; security and money only when the ask touches them

@@ -504,7 +504,7 @@ def self_test():
         check("plan lists each plugin once", len(keys) == len(steps))
         # installed plugins and loose skills are found and matched
         root = Path(t) / ".claude"
-        for plug, skills in (("intent", ["intent", "evaluate", "include", "measure"]), ("marketing-skills", ["copywriting", "cro"])):
+        for plug, skills in (("intent", ["intent", "evaluate", "include", "fortify", "measure"]), ("marketing-skills", ["copywriting", "cro"])):
             for s in skills:
                 d = root / f"plugins/cache/x/{plug}/1/skills/{s}"
                 d.mkdir(parents=True)

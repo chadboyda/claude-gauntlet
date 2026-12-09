@@ -194,16 +194,34 @@ for (const f of files) {
   ok(fixedLater.calls.some(c => c.label === 'review:intent:r3'), 'ui.js: a fix in the last fix round is re-checked by its lens')
 }
 { // design: visible work runs the design skills' own process (design.md), not a skill name; a missing skills map is logged
-  const sk = { skills: { intent: 'intent:intent', craft: 'impeccable' } }
+  const sk = { skills: { intent: 'intent:intent', intent_evaluate: 'intent:evaluate', fortify: 'intent:fortify', inclusion: 'intent:include', craft: 'impeccable' } }
   const d = readFileSync(join(here, 'design.md'), 'utf8')
   ok(['context', 'shape', 'critique', 'audit', 'polish', 'organize', 'layout', 'typeset', 'distill'].every(w => d.includes(w)), 'design.md: names setup, shape before build, critique + audit, polish last')
   const sm = (await run('small.js', {}, sk)).calls.find(c => c.label === 'do').prompt
   ok(sm.includes('H/design.md') && sm.includes('craft = impeccable'), 'small.js: the do step runs the design step with the mapped craft skill')
   ok((await run('small.js', {}, sk)).calls.some(c => c.label === 'review:intent+copy+taste:r1'), 'small.js: the one reviewer also carries the taste lens')
   const u = (await run('ui.js', {}, sk)).calls
-  ok(u.find(c => c.label === 'current').prompt.includes('steps 1-3') && u.filter(c => c.label.startsWith('direction:')).every(c => c.prompt.includes('shape first')) && u.find(c => c.label === 'final').prompt.includes('step 7'), 'ui.js: setup in current, shape before each comp, critique/audit/polish on the final')
+  ok(u.find(c => c.label === 'current').prompt.includes('steps 1-2') && u.filter(c => c.label.startsWith('direction:')).every(c => c.prompt.includes('shape first')) && u.find(c => c.label === 'final').prompt.includes('step 6'), 'ui.js: setup in current, shape before each comp, critique/audit/polish on the final')
   const vis = await run('build.js', { intake: { brief: 'x', lenses: ['code', 'intent'], visible: true, risk: { security: false, money: false, strict: false } } }, sk)
   ok(vis.calls.some(c => c.label.startsWith('review:taste')) && vis.calls.find(c => c.label === 'build').prompt.includes('H/design.md'), 'build.js: a visible change gets the design step and the taste lens')
+  ok(['intent in `context` mode', 'INTENT-CONTEXT.md', 'intent:organize', 'intent:wireframe', 'Before any code', 'intent:evaluate', 'UX health score', 'intent:fortify', 'intent:include', 'never another round'].every(w => d.includes(w)), 'design.md: intent context in intake, organize or wireframe in shape, evaluate/fortify/include as capped lenses')
+  const ik = (await run('small.js', {}, sk)).calls.find(c => c.label === 'intake')
+  ok(!ik || ik.prompt.includes("intent's context mode"), 'intake: visible work runs intent context mode')
+  ok(/intent:evaluate.*UX health.*never another round/.test(vis.calls.filter(c => c.label.startsWith('review:intent')).map(c => c.prompt).join(' ')), 'build.js: the intent lens runs intent:evaluate and logs the health score as a residual, not a round')
+  const sui = await run('build.js', { intake: { brief: 'x', lenses: ['intent', 'states', 'polish'], visible: true, risk: { security: false, money: false, strict: false } } }, sk)
+  const rvs = sui.calls.filter(c => c.label.startsWith('review:')).map(c => c.prompt).join(' ')
+  ok(rvs.includes('intent:fortify') && rvs.includes('intent:include'), 'build.js: states and polish lenses run intent:fortify and intent:include when the ask picks them')
+  // no unbounded review: agent counts, round cap and lens cap stay at the Dec 9 baseline, even when every reviewer always finds a high
+  const BASE_MAX = { 'art.js': 9, 'build.js': 23, 'copy.js': 13, 'ship.js': 17, 'small.js': 4, 'ui.js': 25 }
+  const hotAll = { intake: { brief: 'x', lenses: ['intent', 'copy', 'polish', 'states', 'taste', 'code'], visible: true, risk: { security: false, money: false, strict: false } }, 'review:': () => ({ findings: [{ severity: 'high', title: `t${Math.random()}`, fix: 'x' }] }) }
+  for (const f of files) {
+    const h = await run(f, hotAll, sk), rv = h.calls.filter(c => c.label.startsWith('review:'))
+    const rounds = Math.max(0, ...rv.map(c => +(c.label.match(/:r(\d+)/) || [0, 0])[1])), groups = new Set(rv.map(c => c.label.split(':')[1]))
+    const lensN = Math.max(0, groups.size, ...[...groups].map(g => g.split('+').length))
+    ok(h.calls.length <= BASE_MAX[f], `${f}: ${h.calls.length} agents when every review finds a high, baseline max ${BASE_MAX[f]}`)
+    ok(rounds <= 4 && lensN <= 4, `${f}: ${rounds} review rounds and ${lensN} lenses, want at most 4 each`)
+    console.log(`agents ${f}: clean ${(await run(f, {}, sk)).calls.length}, always-high ${h.calls.length}`)
+  }
   const logs = []
   await runTemplate(src['small.js'], { args: { ...ARGS }, agent: mock(), onLog: m => logs.push(m) })
   ok(logs.some(m => /no skills map/.test(m)), 'core: a run with no skills map logs that roles use the stand-ins')
