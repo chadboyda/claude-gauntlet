@@ -19,13 +19,11 @@ now = lambda: datetime.now(timezone.utc).astimezone().isoformat(timespec="second
 
 
 def load(p, default):
-    p = Path(p)
-    return json.loads(p.read_text()) if p.exists() else default
+    return json.loads(Path(p).read_text()) if Path(p).exists() else default
 
 
 def rows(p):
-    p = Path(p)
-    return [json.loads(x) for x in p.read_text().splitlines() if x.strip()] if p.exists() else []
+    return [json.loads(x) for x in Path(p).read_text().splitlines() if x.strip()] if Path(p).exists() else []
 
 
 def add_row(p, row):
@@ -55,7 +53,7 @@ def spend(a, run):
     if cap is None and a.estimate and a.usd > 0:
         sys.exit(print(f"NO CAP: a ${a.usd:.2f} paid step needs a cap or the owner's OK. Hold it.") or 1)
     if cap is not None and s + a.usd > float(cap):
-        sys.exit(print(f"OVER CAP: ${s:.2f} spent + ${a.usd:.2f} > ${float(cap):.2f}. Hold it for the owner's OK.") or 1)
+        sys.exit(print(f"OVER CAP: ${s:.2f} + ${a.usd:.2f} > ${float(cap):.2f}. Hold it for the owner's OK.") or 1)
     add_row(run / "spend.jsonl", {"usd": a.usd, "what": a.what, "estimate": a.estimate, "at": now()})
     print(f"ok: ${s + (0 if a.estimate else a.usd):.2f} spent")
 

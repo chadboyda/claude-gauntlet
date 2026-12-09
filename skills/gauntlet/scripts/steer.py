@@ -6,8 +6,8 @@
   steer.py ack RUN N --label STEP --how "..."   a step applied note N
   steer.py open RUN                             unapplied notes; exit 1 when there are any
 
-Notes: RUN/steer.md (append-only "## steer | <who> | <ISO time>" blocks), mirrored to ask.md. Each step reads it at
-its start, so a note never changes a prompt and never breaks resume.
+Notes: RUN/steer.md ("## steer | <who> | <ISO time>" blocks), mirrored to ask.md. Steps read it at their start,
+so a note never changes a prompt or breaks resume.
 """
 import json, re, sys
 from datetime import datetime, timezone
@@ -51,10 +51,7 @@ def show(run, only_open=False):
     rows = [n for n in notes(run) if not (only_open and n["n"] in done)]
     for n in rows:
         print(f"[{n['n']}] {'applied' if n['n'] in done else 'OPEN'} | {n['at']} | {n['text']}")
-    if only_open:
-        print(f"{len(rows)} open note(s)")
-        return 1 if rows else 0
-    return 0
+    return 1 if only_open and rows else 0
 
 
 def main(argv):
@@ -66,10 +63,8 @@ def main(argv):
         who = rest[rest.index("--who") + 1] if "--who" in rest else "owner"
         add(rest[0], rest[1], who)
         return 0
-    if cmd == "show":
-        return show(rest[0])
-    if cmd == "open":
-        return show(rest[0], only_open=True)
+    if cmd in ("show", "open"):
+        return show(rest[0], cmd == "open")
     run, n = rest[0], int(rest[1])
     opt = lambda k: rest[rest.index(k) + 1] if k in rest else ""  # noqa: E731
     with open(Path(run) / "steer-ack.jsonl", "a", encoding="utf-8") as f:

@@ -66,10 +66,10 @@ function setBrief(r) {
   CTX = `${BASE}\nBRIEF: ${t.slice(0, 1000)}` + ((B.taste || []).length ? `\nOWNER'S TASTE WORDS: ${B.taste.slice(0, 4).join(' | ')}` : '') + ((B.exemplars || []).length ? `\nEXEMPLARS: ${B.exemplars.slice(0, 6).join('; ')}` : '')
 }
 async function intake(extra) {
-  const r = await step('intake', `INTAKE: only you read the big context: ${RUN}/ask.md, ${JSON.stringify(A.sources || [])}, the CLAUDE.md and memory files that apply.
+  const r = await step('intake', `INTAKE: only you read the big context: ${RUN}/ask.md, ${JSON.stringify(A.sources || [])}, CLAUDE.md and memory files.
 - Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs) so no done work is redone.
 - Write ${RUN}/context.md (at most 10 KB, sourced excerpts) and ${RUN}/facts.json ([{fact, quote, source, keep: true}]: owner dates, numbers, names, promises, must-keep).
-- Settle open questions from the sources; log each with run.py call.
+- Settle open questions from the sources; log each (run.py call).
 - Return a brief (at most 800 chars: goal, object, decisions with short quotes, must-keep, done_when, repo, worktree), taste words verbatim (at most 4), exemplars, 2-4 lenses (security only for auth or user data; money only for payments, prices, refunds, payouts), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
   setBrief(r || { brief: `${B.brief} (intake returned nothing; read ask.md yourself)` })
 }
@@ -91,6 +91,7 @@ async function gate(what, keys, fixTask, one) {   // the cap ends with residuals
       LEDGER.push({ id: `${groups[i].join('+')}-r${round}-${++n}`, round, ...f, status: low ? 'deferred' : 'open', why: low ? 'low: listed, not fixed' : '' })
     }))
     const open = LEDGER.filter(f => f.status === 'open')
+    keys = groups.filter((g, i) => ((got[i] || {}).findings || []).some(f => f.severity !== 'low')).flat()   // re-check lenses that found something
     log(`review r${round}: ${n} new, ${open.length} open medium+`)
     if (!open.length) break
     if (round === ROUNDS) { log(`fix cap: ${open.length} open go to the report as residuals`); break }
