@@ -75,6 +75,30 @@
       ],
       "fallback": "gauntlet:basic-intent-evaluate"
     },
+    "fortify": {
+      "optional": true,
+      "purpose": "Checks every state and edge case of a UI (empty, loading, error, long text)",
+      "match": [
+        "fortify",
+        "edge case",
+        "states"
+      ],
+      "options": [
+        {
+          "skill": "intent:fortify",
+          "kind": "plugin",
+          "plugin": "intent",
+          "marketplace": "intent",
+          "source": "https://github.com/ghaida/intent",
+          "what": "Edge cases, error recovery and every UI state",
+          "install": [
+            "claude plugin marketplace add ghaida/intent",
+            "claude plugin install intent@intent"
+          ]
+        }
+      ],
+      "fallback": "gauntlet:basic-polish"
+    },
     "inclusion": {
       "optional": false,
       "purpose": "Accessibility and inclusion checks",

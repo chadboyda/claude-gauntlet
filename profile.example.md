@@ -14,6 +14,7 @@ skills:                                # role -> installed skill name (invoked w
   intent: "<UX reasoning skill with a context mode, e.g. intent:intent>"
   intent_evaluate: "<skill that evaluates UX against intent>"
   inclusion: "<accessibility / inclusion skill>"
+  fortify: "<edge-case and states skill, e.g. intent:fortify>"
   craft: "<visual design skill with shape, critique, audit and polish commands, e.g. impeccable>"
   polish: "<interaction and detail polish skill>"
   measure: "<grid and type measurement skill>"

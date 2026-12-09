@@ -1,6 +1,6 @@
 {
   "name": "gauntlet",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "/gauntlet: run an ask through a small template (small, ui, build, ship, copy, art) shaped like the runs that got first-look approvals: one intake brief, 3 judged directions where taste matters, 2-4 review lenses, a bounded fix loop, decide-and-report with at most 3 calls, and hard stops only for money, prod data, customer sends, security, strict merges and paid spend.",
   "license": "MIT",
   "author": {
