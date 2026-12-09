@@ -201,7 +201,7 @@ const VERDICTS = { type: 'object', properties: { verdicts: { type: 'array', item
 const FIXREPORT = { type: 'object', properties: {
   fixed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, how: { type: 'string' }, proof: { type: 'string' } }, required: ['id', 'how', 'proof'] } },
   disputed: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, evidence: { type: 'string' } }, required: ['id', 'evidence'] } },
-  needs_owner: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, why: { type: 'string' }, options: { type: 'string' } }, required: ['id', 'why', 'options'] } },
+  needs_owner: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, why: { type: 'string' }, options: { type: 'string' }, hard: { type: 'string', enum: ['irreversible', 'spends_money', 'changes_price', 'messages_customers', 'weakens_privacy_security', 'none'] } }, required: ['id', 'why', 'options'] } },
   rendered: { type: 'array', items: { type: 'string' } }, skills_invoked: SKILL_EVIDENCE, summary: { type: 'string' } },
   required: ['fixed', 'disputed', 'needs_owner', 'skills_invoked', 'summary'] }
 const PANEL = { type: 'object', properties: {
@@ -804,7 +804,7 @@ ${JSON.stringify(mine.map(f => ({ id: f.id, severity: f.severity, where: f.where
     reports.filter(Boolean).forEach(rep => {
       ;(rep.fixed || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'pending'; f.note = x.how; if (f.kind === 'compliance') complianceFixed = true } })
       ;(rep.disputed || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'pending'; f.disputed = true; f.note = x.evidence } })
-      ;(rep.needs_owner || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'deferred'; f.note = `${x.why} | options: ${x.options}` } })
+      ;(rep.needs_owner || []).forEach(x => { const f = ledger.get(x.id); if (f && LIVE.includes(f.status)) { f.status = 'deferred'; f.note = `${x.why} | options: ${x.options}`; if (x.hard) f.hard = x.hard } })
     })
   }
   const all = [...ledger.values()]
@@ -845,12 +845,13 @@ function fallbackCard(x, key, stage) {
     id: `${stage}-${key}`, question: String(it.question || it.problem || 'Decide this open item'),
     what_happens: why || String(it.fix || 'the run applies the answer and continues'), pick: String(it.default || it.fix || opts || 'the recommended option in the ledger'),
     alternative: opts || 'keep it as it is', source: String(it.where || it.evidence || `${RUN}/ledger.json`),
-    default: String(it.default || 'hold this item; nothing else waits on it'), deadline: '(the profile decision timer from now)', fallback: true,
+    default: String(it.default || 'hold this item; nothing else waits on it'), deadline: '(the profile decision timer from now)', fallback: true, covers: [key],
   }
 }
-// blocks: in settle mode a card blocks only when it names a hard class; a fallback card (the writer said nothing) or a
-// card with no class blocks, so a writer that skips the field never lets a money or privacy call through silently
-const cardBlocks = (c, settle) => !settle || !!c.fallback || HARD.includes(c.hard) || c.hard === undefined
+// blocks: in settle mode a card is a reversible pick only when the writer marked it hard "none"; a fallback card (the writer
+// said nothing) or a card with no class, an empty one or one outside the enum blocks, so a writer that skips or garbles the
+// field never lets a money or privacy call through silently
+const cardBlocks = (c, settle) => !settle || !!c.fallback || c.hard !== 'none'
 async function decisionCards(items, why, stage, opts = {}) {
   const st = ANSWER_STAGES.includes(stage) ? stage : 'intake'
   const settle = opts.settle === true
@@ -861,7 +862,8 @@ async function decisionCards(items, why, stage, opts = {}) {
     ? `SETTLE BEFORE YOU ASK. A run stops for the owner only on a true owner-only call that no written source settles. For each item, in this order:
 1. Settled: read the standing sources (${STANDING_SOURCES}). When one settles the item, put it in resolved with the source (path and line, or link) and quote (the line, word for word), and append to ${RUN}/ask.md a block "## settled | orchestrator | <ISO time now, with offset> | <item key>" holding the quote and its source. A source settles an item only when its words answer this question; an agent's plan, a fixer's note or a stale number never does.
 2. Taken: otherwise, when the item has a clear recommended pick that is reversible (it sits behind a switch or is off by default, moves no money, makes no promise to customers and loses no privacy), put it in taken with the pick, reversible_by (the switch, setting or default that undoes it) and the alternative. Append to ${RUN}/ask.md a block "## taken | orchestrator | <ISO time now, with offset> | <item key>" holding the pick, the alternative and the switch, so every later step applies it. The run keeps going; the item is shown on the review page as an owner question that does not block, and an owner answer to it later applies like any other.
-3. Card: only an item that is irreversible, spends money, changes a price, messages customers, or weakens privacy or security, and that no source settles, goes on a card. Set hard to the class (${HARD.join(', ')}) and list sources_checked (every source you read for it). A card you would mark hard "none" belongs in taken instead.
+3. Card: only an item that is irreversible, spends money, changes a price, messages customers, or weakens privacy or security, and that no source settles, goes on a card. Set hard to the class (${HARD.join(', ')}) and list sources_checked (every source you read for it). A card you would mark hard "none" belongs in taken instead (with its ask.md taken block, and not in cards.json). Judge an item by the pick you recommend: keeping today's behavior is rarely hard. An item whose hard field the fixer already set to a hard class is never taken.
+4. An item with no_new_cause: true was raised again after the owner's answers by a fresh look at text no answer changed. When an owner answer in ${RUN}/answers.json already covers its topic, settle it from that answer (resolved, quoting the answer). Otherwise treat it like any other item: take its pick unless it is hard.
 `
     : `An item you can settle yourself from ${RUN}/rules.md, ${RUN}/answers.json or the ledger goes in resolved (id: the item's key, how, and the source line that settles it) instead of a card; every other item must be on a card.
 `
@@ -871,17 +873,27 @@ ${JSON.stringify(keyed.map(e => ({ key: e.key, ...e.x })))}`
   let r = await step(prompt, { label, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
   // an item is settled when the writer resolved it, took a reversible pick (settle mode) or a card covers it; a card that
   // lists no covers counts for nothing
+  // settle mode: a settlement counts only with its quoted line, and an item the fixer itself called hard is never a taken pick
+  const hardByFixer = new Set(keyed.filter(e => e.x && HARD.includes(e.x.hard)).map(e => e.key))
+  const okResolved = rr => ((rr && rr.resolved) || []).filter(x => !settle || has(x.quote))
+  const okTaken = rr => (settle ? ((rr && rr.taken) || []) : []).filter(x => !hardByFixer.has(String(x.id)))
   const unsettled = rr => {
-    const done = new Set([...((rr && rr.resolved) || []).map(x => String(x.id)), ...(settle ? ((rr && rr.taken) || []).map(x => String(x.id)) : []), ...((rr && rr.cards) || []).flatMap(c => (c.covers || []).map(String))])
+    const done = new Set([...okResolved(rr).map(x => String(x.id)), ...okTaken(rr).map(x => String(x.id)), ...((rr && rr.cards) || []).flatMap(c => (c.covers || []).map(String))])
     return keyed.filter(e => !done.has(e.key))
   }
   if (unsettled(r).length) {
     log(`${label}: ${unsettled(r).length} item(s) on no card and not resolved; asking again`)
     const again = await step(`${prompt}
 AGAIN: the last pass left these items on no card (by covers) and did not resolve them: ${JSON.stringify(unsettled(r).map(e => e.key))}. Each needs a card, or a resolved entry quoting the line that settles it${settle ? ', or a taken entry naming the switch that undoes the pick' : ''}.`, { label: `${label}:again`, phase: 'Package', schema: CARD_SCHEMA, roles: ['decisions'] })
-    if (again) r = again
+    // merge, never replace: a hard card from the first pass stays (the held filter below drops any later taken or
+    // resolved entry for its items), so a retry can never turn a hard call into a pick
+    if (again) {
+      const ids = new Set((again.cards || []).map(c => String(c.id)))
+      r = { ...again, cards: [...(again.cards || []), ...((r && r.cards) || []).filter(c => !ids.has(String(c.id)))], resolved: [...okResolved(again), ...okResolved(r)], taken: [...okTaken(again), ...okTaken(r)] }
+    }
   }
-  const out = { cards: ((r && r.cards) || []).map(c => ({ ...c, stage: st })), resolved: (r && r.resolved) || [], taken: settle ? ((r && r.taken) || []) : [], location: r && r.location, stage: st }
+  const dedupe = list => [...new Map(list.map(x => [String(x.id), x])).values()]
+  const out = { cards: ((r && r.cards) || []).map(c => ({ ...c, stage: st })), resolved: dedupe(okResolved(r)), taken: dedupe(okTaken(r)), location: r && r.location, stage: st }
   if (unsettled(r).length) {
     // plain cards are returned to the orchestrator only (not in cards.json, no decision pack): a high gap says so
     GAPS.push({ kind: 'cards', where: label, severity: 'high', detail: `the card writer left ${unsettled(r).length} item(s) on no card: plain cards were built from the items and are not in ${RUN}/cards.json; add them there before sending` })
@@ -890,10 +902,23 @@ AGAIN: the last pass left these items on no card (by covers) and did not resolve
   // a card the writer marked hard "none" is a reversible pick in card form: in settle mode it is taken, not asked
   if (settle) {
     const soft = out.cards.filter(c => !cardBlocks(c, true))
-    soft.forEach(c => (c.covers || []).forEach(id => out.taken.push({ id: String(id), pick: String(c.pick || ''), reversible_by: 'the card writer marked it reversible (hard: none)', alternative: String(c.alternative || ''), card: c.id })))
-    out.taken.forEach(t => OWNER_QUESTIONS.push({ ...t, stage: st, why }))
+    soft.forEach(c => (c.covers || []).forEach(id => { if (!hardByFixer.has(String(id))) out.taken.push({ id: String(id), pick: String(c.pick || ''), reversible_by: 'the card writer marked it reversible (hard: none)', alternative: String(c.alternative || ''), card: c.id }) }))
+    // a soft card that covers an item the fixer called hard is asked, not taken
+    soft.filter(c => (c.covers || []).some(id => hardByFixer.has(String(id)))).forEach(c => { c.hard = 'irreversible'; c.hard_from = 'the fixer marked a covered item hard' })
   }
   out.blocking = out.cards.filter(c => cardBlocks(c, settle))
+  // an item a blocking card covers is blocking, whatever else the writer said about it: it is never also a taken pick or
+  // settled (the owner would see it on a card and as already decided)
+  const held = new Set(out.blocking.flatMap(c => (c.covers || []).map(String)))
+  // a blocking card that covers none of the item keys: no one can tell which items it holds, so it holds them all
+  const orphan = settle && out.blocking.some(c => !(c.covers || []).some(id => keyed.some(e => e.key === String(id))))
+  if (orphan) keyed.forEach(e => held.add(e.key))
+  out.taken = dedupe(out.taken).filter(t => !held.has(String(t.id)) && !out.resolved.some(x => String(x.id) === String(t.id)))
+  out.resolved = out.resolved.filter(x => !held.has(String(x.id)))
+  // a blocking card that covers none of the items still blocks: the caller checks out.blocking, never only the covers
+  if (orphan) GAPS.push({ kind: 'cards', where: label, severity: 'high', detail: 'a blocking card covers none of the item keys: it still blocks and holds every item' })
+  out.held = [...held]
+  if (settle) out.taken.forEach(t => { if (!OWNER_QUESTIONS.some(q => q.id === String(t.id) && q.stage === st)) OWNER_QUESTIONS.push({ ...t, id: String(t.id), stage: st, why }) })
   if (out.resolved.length) log(`${label}: the card writer settled ${out.resolved.length} item(s) from standing sources: ${out.resolved.map(x => `${x.id} (${x.source})`).join('; ')}`)
   if (out.taken.length) log(`${label}: took ${out.taken.length} reversible pick(s), shown on the review page as non-blocking owner questions: ${out.taken.map(x => x.id).join(', ')}`)
   return out
@@ -925,7 +950,7 @@ async function packageRun(data, extra) {
 PACKAGE (references/deliverables.md).
 1. Write ${RUN}/ledger.json and ${RUN}/panel.json from this run data, merging with what is already there. Write ${RUN}/skills.json as EXACTLY run_data.skills plus the entries this package step adds, replacing the earlier file (run_data.skills already holds every entry this run recorded, including entries carried from an earlier invocation; never add, edit or drop an entry by hand; a missing skill is fixed only by rerunning its step). Write ${RUN}/gaps.json from run_data.gaps.
 run_data: ${JSON.stringify({ ...data, skills: SKILL_LOG, gaps: GAPS, owner_pick: OWNER_PICK, owner_questions: OWNER_QUESTIONS, spent_usd: SPENT_USD, previews: PREVIEWS })}
-2. Build ONE self-contained ${RUN}/review/index.html (relative images, light and dark tokens, readable on a phone, no markdown report), in this order: a one-line recommendation and the state (${data.status}); before and after of the REAL page or output at 1440 then 390 with numbered callouts burned in (node ${TOOLS}/annotate.mjs), in flow order; every state; judge scores by round and a findings table (finding, severity, status, verified by); the G3 and exemplar side-by-sides; skills invoked per phase with proof (from skills.json); process gaps; the coverage table when one exists; at most 3 decision cards; then every run_data.owner_questions entry under "Picks taken for you (not blocking)": the pick, the alternative and the switch that undoes it, each answerable later.
+2. Build ONE self-contained ${RUN}/review/index.html (relative images, light and dark tokens, readable on a phone, no markdown report), in this order: a one-line recommendation and the state (${data.status}); before and after of the REAL page or output at 1440 then 390 with numbered callouts burned in (node ${TOOLS}/annotate.mjs), in flow order; every state; judge scores by round and a findings table (finding, severity, status, verified by); the G3 and exemplar side-by-sides; skills invoked per phase with proof (from skills.json); process gaps; the coverage table when one exists; at most 3 decision cards; then every run_data.owner_questions entry, and every "## taken" block in ${RUN}/ask.md that no later owner answer replaced (picks an earlier invocation took), under "Picks taken for you (not blocking)": the pick, the alternative and the switch that undoes it, each answerable later.
 3. Annotate the final screenshots (callouts say only what the viewer sees and what happens next) and copy them to the profile's screenshots root under a topic folder as well as ${RUN}/shots/final/. List every final PNG in final_pngs (absolute paths) so the orchestrator can open each one itself.
 4. Run the voice skill (with its voice key and real samples) and then the humanize skill on every line of prose on the page, and ${LINT} on the page.
 5. Share compliance (G14) before anything can be published: run node ${TOOLS}/publish-check.mjs compliance ${RUN}/review/index.html --out ${RUN}/review/publish-compliance.json and fix until it exits 0 (images PNG, WebP or GIF only; fonts only from the allowed hosts). For EVERY image you convert to another format (for example SVG, JPEG or a screenshot re-encoded to WebP), keep the original and run node ${TOOLS}/publish-check.mjs diff --before <original> --after <converted> --out ${RUN}/review/conversions/<name>.json; a non-zero exit (blanked regions, missing icons, broken images, pixel drift over the threshold) means the conversion lost content: redo it from the original (#113: a conversion blanked the background rings and 8 icons). List every conversion report in files_written.

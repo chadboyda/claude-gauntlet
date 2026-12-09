@@ -24,7 +24,8 @@
 // 11. Build self-test under a mock runtime: an owner answer keeps the resume cache for every step before its stage,
 //     fixable spec findings never end the run at spec, and an owner finding always gets a decision card.
 //     Only an owner-only call no standing source settles (irreversible, money, price, customer message, privacy) blocks at
-//     spec; a settled item or a reversible pick rides into the build; after an answer only a finding it caused can block.
+//     spec; a settled item or a reversible pick rides into the build; no hard call slips through; after an answer a finding
+//     no answer caused is marked no_new_cause for the writer. Design: the frame stops only for hard owner calls.
 //  8. Every script in this dir answers --help (and each text-audit.py subcommand answers `<sub> --help`)
 //     without a traceback or a Node stack (the 2026-12-02 smoke run found `text-audit.py lint --help` crashing).
 // 15. Steering: no agent() call bypasses steered(); every agent prompt opens with the steer.md preamble; the steer gate
@@ -331,7 +332,7 @@ else {
     else if (!(res.gaps || []).some(g => g.kind === 'cards')) bad.push(`owner finding (${name}): plain cards were built with no gap recorded`)
   }
   {
-    const r = await ownerRun('high', { cards: [], resolved: keys.map(id => ({ id, how: 'settled by a standing rule', source: 'rules.md:1' })) })
+    const r = await ownerRun('high', { cards: [], resolved: keys.map(id => ({ id, how: 'settled by a standing rule', source: 'rules.md:1', quote: 'the rule line' })) })
     if (r.result && r.result.status === 'BLOCKED') bad.push('owner finding settled from the rules: still BLOCKED at spec')
     if (!r.calls.some(c => c.label.startsWith('build:'))) bad.push('owner finding settled from the rules: the run never reached the build')
   }
@@ -355,70 +356,79 @@ else {
   }
   // d. stop only for owner-only calls (2026-12-08: two real runs stopped five times on cards a written source or an obvious,
   //    switchable pick already answered). A medium owner finding under strict risk:
-  //    - settled from a standing source, or taken as a reversible pick (taken, or a card marked hard "none"): the run builds,
-  //      and the builder gets the settlement or the pick as a spec check;
-  //    - on a card marked hard (money, price, customer message, privacy, irreversible): BLOCKED at spec with only that card;
+  //    - settled from a standing source with its quote, or taken as a reversible pick (taken, or a card marked hard "none"):
+  //      the run builds, and the builder gets the settlement or the pick as a spec check;
+  //    - on a card marked hard, or with a hard field that is missing, empty or outside the enum: BLOCKED with only that card;
+  //    - a hard call never slips through: not when the writer also lists it as taken or resolved, not when the fixer called
+  //      it hard and the writer took it, not when a retry pass flips it to taken, not when the hard card's covers are wrong,
+  //      and not when a settlement has no quote;
   //    - the settle prompt names every standing source and asks for the ask.md settled and taken blocks.
-  //  e. new causes: after an owner answer, a fresh lens's owner finding with no cause, or one naming a card nobody answered,
-  //    never blocks (it rides into the build); one naming the answered card can. On a first invocation, an owner finding
-  //    first raised in a later round with no cause never blocks; one a fix caused can.
+  //  e. new causes: after an owner answer, an owner finding no answer caused reaches the card writer marked no_new_cause
+  //     (settled from the answers or taken unless hard); a hard one still blocks, a reversible one builds.
   const STRICT = { ...BASE, risk: 'strict' }
-  const cardOf = (covers, hard) => ({ id: 'Q-1', question: 'q', what_happens: 'w', pick: 'p', alternative: 'a', source: 's', default: 'd', deadline: 'x', covers, ...(hard ? { hard } : {}) })
-  const ownerAt = ({ args = STRICT, round = 1, cause, cards = {}, fixed = [] } = {}) => run(args, {
+  const cardOf = (covers, hard, id = 'Q-1') => ({ id, question: 'q', what_happens: 'w', pick: 'p', alternative: 'a', source: 's', default: 'd', deadline: 'x', covers, ...(hard !== undefined ? { hard } : {}) })
+  const ownerAt = ({ args = STRICT, cause, cards = {}, again, fixHard } = {}) => run(args, {
     stop: l => l.startsWith('build:'),
     respond: (label, prompt, opts) => {
-      if (label === 'gate:spec:money-abuse:r1' && round > 1) return { ...val(opts.schema), findings: [{ id: 'F1', severity: 'high', where: 'spec.md', evidence: 'spec.md:1', problem: 'a defect', fix: 'fix it' }] }
-      if (label === `gate:spec:money-abuse:r${round}`) return { ...val(opts.schema), findings: [{ id: 'O1', severity: 'medium', where: 'spec.md', evidence: 'spec.md:2', problem: 'an owner choice', fix: 'ask', ...(cause ? { cause } : {}) }] }
-      if (/^fix:spec:/.test(label)) {
-        const mine = ids(prompt)
-        return { ...val(opts.schema), fixed: mine.filter(id => !/-O1$/.test(id)).map(id => ({ id, how: 'fixed', proof: 'spec.md:1' })), needs_owner: mine.filter(id => /-O1$/.test(id)).map(id => ({ id, why: 'a choice', options: 'A (recommended, behind a switch) or B' })) }
-      }
+      if (label === 'gate:spec:money-abuse:r1') return { ...val(opts.schema), findings: [{ id: 'O1', severity: 'medium', where: 'spec.md', evidence: 'spec.md:2', problem: 'an owner choice', fix: 'ask', ...(cause ? { cause } : {}) }] }
+      if (/^fix:spec:/.test(label)) return { ...val(opts.schema), needs_owner: ids(prompt).map(id => ({ id, why: 'a choice', options: 'A (recommended, behind a switch) or B', ...(fixHard ? { hard: fixHard } : {}) })) }
+      if (label.endsWith(':again') && again) return { ...val(opts.schema), cards: [], resolved: [], taken: [], ...again, skills_invoked: [] }
       if (label.startsWith('decision-cards:')) return { ...val(opts.schema), cards: [], resolved: [], taken: [], ...cards, skills_invoked: [] }
     },
   })
   const KEY = 'money-abuse-r1-O1'
+  const TAKE = { id: KEY, pick: 'A', reversible_by: 'the SWITCH_A flag, off by default', alternative: 'B' }
   const built = r => r.calls.find(c => c.label.startsWith('build:'))
+  const blocked = r => !!(r.result && r.result.status === 'BLOCKED' && r.result.stage === 'spec')
   {
     const r = await ownerAt({ cards: { resolved: [{ id: KEY, how: 'the profile says so', source: 'profile.md:3', quote: 'always A' }] } })
-    if (!built(r) || (r.result && r.result.status === 'BLOCKED')) bad.push('settled from a standing source: the run did not build')
+    if (!built(r) || blocked(r)) bad.push('settled from a standing source: the run did not build')
     else if (!built(r).key.includes('settled by a standing source') || !built(r).key.includes('always A')) bad.push('settled from a standing source: the builder did not get the quoted settlement')
     const dc = r.calls.find(c => c.label.startsWith('decision-cards:'))
     for (const want of ['CLAUDE.md', 'memory', 'profile', 'tickets or issues', '## settled |', '## taken |', 'irreversible']) if (!dc || !dc.key.includes(want)) bad.push(`settle prompt does not mention ${want}`)
   }
-  for (const [name, cards] of [['taken', { taken: [{ id: KEY, pick: 'A', reversible_by: 'the SWITCH_A flag, off by default', alternative: 'B' }] }], ['card marked hard none', { cards: [cardOf([KEY], 'none')] }]]) {
+  for (const [name, cards] of [['taken', { taken: [TAKE] }], ['card marked hard none', { cards: [cardOf([KEY], 'none')] }]]) {
     const r = await ownerAt({ cards })
     if (r.error) bad.push(`reversible pick (${name}): the run threw: ${r.error.message}`)
-    if (!built(r) || (r.result && r.result.status === 'BLOCKED')) bad.push(`reversible pick (${name}): BLOCKED instead of taking the pick and building`)
+    if (!built(r) || blocked(r)) bad.push(`reversible pick (${name}): BLOCKED instead of taking the pick and building`)
     else if (!built(r).key.includes('pick taken')) bad.push(`reversible pick (${name}): the builder was not told the pick was taken`)
   }
-  for (const hard of ['spends_money', 'weakens_privacy_security']) {
-    const r = await ownerAt({ cards: { cards: [cardOf([KEY], hard)], taken: [] } })
+  for (const hard of ['irreversible', 'spends_money', 'changes_price', 'messages_customers', 'weakens_privacy_security', null, '', 'money', undefined]) {
+    const r = await ownerAt({ cards: { cards: [cardOf([KEY], hard)] } })
     const res = r.result || {}
-    if (res.status !== 'BLOCKED' || res.stage !== 'spec') bad.push(`hard card (${hard}): expected BLOCKED at spec, got ${res.status || (r.error ? r.error.message : 'no result')}`)
-    else if ((res.decision_cards || []).length !== 1) bad.push(`hard card (${hard}): BLOCKED with ${(res.decision_cards || []).length} cards, want only the hard one`)
+    if (!blocked(r)) bad.push(`hard card (${JSON.stringify(hard)}): expected BLOCKED at spec, got ${res.status || (r.error ? r.error.message : 'no result')}`)
+    else if ((res.decision_cards || []).length !== 1) bad.push(`hard card (${JSON.stringify(hard)}): BLOCKED with ${(res.decision_cards || []).length} cards, want only the hard one`)
   }
   {
     // a run that blocks sends only the hard card: a reversible card next to it is taken, not sent
-    const K2 = 'money-abuse-r1-O1'
-    const r = await ownerAt({ cards: { cards: [cardOf([K2], 'changes_price'), { ...cardOf([], 'none'), id: 'Q-2' }] } })
+    const r = await ownerAt({ cards: { cards: [cardOf([KEY], 'changes_price'), cardOf([], 'none', 'Q-2')] } })
     const res = r.result || {}
-    if (res.status !== 'BLOCKED' || (res.decision_cards || []).some(c => c.id === 'Q-2')) bad.push('mixed cards: a hard-none card was sent as blocking')
+    if (!blocked(r) || (res.decision_cards || []).some(c => c.id === 'Q-2') || !(res.decision_cards || []).some(c => c.id === 'Q-1')) bad.push('mixed cards: the hard card was not the one sent, or a hard-none card was sent')
+  }
+  const slips = [
+    ['the writer also lists the hard item as taken and resolved', { cards: { cards: [cardOf([KEY], 'spends_money')], taken: [TAKE], resolved: [{ id: KEY, how: 'h', source: 's', quote: 'q' }] } }],
+    ['the fixer called it hard and the writer took it', { fixHard: 'spends_money', cards: { taken: [TAKE] } }],
+    ['the fixer called it hard and the writer marked its card none', { fixHard: 'changes_price', cards: { cards: [cardOf([KEY], 'none')] } }],
+    ['a retry pass flips the hard card to taken', { cards: { cards: [cardOf(['wrong-key'], 'spends_money')] }, again: { taken: [TAKE] } }],
+    ['the hard card covers the wrong key and the item is taken', { cards: { cards: [cardOf(['O1'], 'spends_money')], taken: [TAKE] } }],
+    ['a settlement with no quote', { cards: { resolved: [{ id: KEY, how: 'h', source: 'profile.md' }] } }],
+  ]
+  for (const [name, o] of slips) {
+    const r = await ownerAt(o)
+    if (!blocked(r)) bad.push(`hard call slipped through (${name}): ${r.result ? r.result.status : (r.error ? r.error.message : 'built')}`)
+    else if ((r.result.owner_questions || []).some(q => q.id === KEY)) bad.push(`hard call (${name}): the blocked item is also listed as a taken pick`)
   }
   const RESUMED = { ...STRICT, answers: [{ card: 'Q-1', answer: 'A', at: '2026-01-01T00:00:00+00:00', stage: 'spec' }] }
-  const HARDCARD = { cards: [cardOf([KEY], 'spends_money')] }
-  for (const [name, cause, want] of [['no cause', undefined, false], ['cause none', { kind: 'none', ref: '' }, false], ['a card nobody answered', { kind: 'answer', ref: 'Q-9' }, false], ['the answered card', { kind: 'answer', ref: 'Q-1' }, true]]) {
-    const r = await ownerAt({ args: RESUMED, cause, cards: HARDCARD })
-    const blocked = !!(r.result && r.result.status === 'BLOCKED')
-    if (blocked !== want) bad.push(`after an answer, an owner finding with ${name}: ${blocked ? 'BLOCKED' : 'not blocked'} (want ${want ? 'BLOCKED' : 'built'})`)
-    if (!want && built(r) && !built(r).key.includes('no new cause')) bad.push(`after an answer, an owner finding with ${name}: not carried to the builder as a spec check`)
-  }
-  for (const [name, cause, want] of [['no cause', undefined, false], ['a fix it names', { kind: 'fix', ref: 'money-abuse-r1-F1' }, true], ['a fix that does not exist', { kind: 'fix', ref: 'nope' }, false]]) {
-    const r = await ownerAt({ round: 2, cause, cards: { cards: [cardOf(['money-abuse-r2-O1'], 'spends_money')] } })
-    const blocked = !!(r.result && r.result.status === 'BLOCKED')
-    if (blocked !== want) bad.push(`first run, an owner finding first raised in round 2 with ${name}: ${blocked ? 'BLOCKED' : 'not blocked'} (want ${want ? 'BLOCKED' : 'built'})`)
+  for (const [name, cause, flagged] of [['no cause', undefined, true], ['cause none', { kind: 'none', ref: '' }, true], ['a card nobody answered', { kind: 'answer', ref: 'Q-9' }, true], ['the answered card', { kind: 'answer', ref: 'Q-1' }, false]]) {
+    const soft = await ownerAt({ args: RESUMED, cause, cards: { taken: [TAKE] } })
+    const dc = soft.calls.find(c => c.label.startsWith('decision-cards:'))
+    if (!dc || dc.key.includes('"no_new_cause":true') !== flagged) bad.push(`after an answer, an owner finding with ${name}: no_new_cause is ${flagged ? 'missing' : 'set'} on the card writer's item`)
+    if (!built(soft) || blocked(soft)) bad.push(`after an answer, a reversible owner finding with ${name}: BLOCKED instead of taking the pick`)
+    const hard = await ownerAt({ args: RESUMED, cause, cards: { cards: [cardOf([KEY], 'spends_money')] } })
+    if (!blocked(hard)) bad.push(`after an answer, a hard owner finding with ${name}: not BLOCKED (a hard call no source settles always blocks)`)
   }
   if (bad.length) { failed++; console.log(`FAIL build self-test:\n  - ${bad.join('\n  - ')}`) }
-  else console.log('ok   build self-test: answers keep the resume cache before their stage; fixable spec findings never block; owner findings always get a card; only hard owner calls no source settles block, and only with a new cause')
+  else console.log('ok   build self-test: answers keep the resume cache before their stage; fixable spec findings never block; owner findings always get a card; only hard owner calls no source settles block, and no hard call slips through')
   // 12. Design self-test (token waste, 2026-12-03 audit), under the same mock runtime:
   //   a. G1 proof repair: a step whose skill proof is missing is repaired on its own output (label :proof, the earlier
   //      result in the prompt, "Do NOT redo"), never rebuilt from scratch with a :rerun.
@@ -654,8 +664,35 @@ else {
     else console.log('ok   review self-test: every measure keeps an owner, settings checked fresh each run, intake reports required, no answer dropped')
     if (sbad.length) { failed++; console.log(`FAIL stable-prompt self-test:\n  - ${sbad.join('\n  - ')}`) }
     else console.log('ok   stable-prompt self-test: settings file keeps prompts stable, stop answers keep the cache, saved intake, answered constraints, owned measures')
+    // e. frame settle mode: a domain gate blocked only by owner questions continues to mocking when every one is settled
+    //    with a quote or taken; a hard card stops it with only that card; a defect the run could fix, or a gate blocked
+    //    with no residuals, still stops with NEEDS_OWNER
+    {
+      const frameRun = ({ finding = true, fixable = false, cards = {} }) => {
+        let carded = false
+        return run(DBASE, {
+          src: dsrc,
+          stop: l => { if (l.startsWith('decision-cards:')) { carded = true; return false } return carded && !/^(decision-cards|follow)/.test(l) },
+          respond: (label, prompt, opts) => {
+            if (/^gate:domain:/.test(label)) return { ...passing(label, prompt, opts), score: finding ? 9 : 5, findings: finding && /:r1$/.test(label) && /domain/.test(label.split(':')[2]) ? [{ id: 'D1', severity: 'high', where: 'domain.md', evidence: 'domain.md:1', problem: 'which mechanic applies', fix: 'ask' }] : [] }
+            if (/^fix:domain:/.test(label)) return { ...val(opts.schema), ...(fixable ? {} : { needs_owner: ids(prompt).map(id => ({ id, why: 'owner choice', options: 'A or B' })) }) }
+            if (label.startsWith('decision-cards:')) return { ...val(opts.schema), cards: [], resolved: [], taken: [], ...cards, skills_invoked: [] }
+          },
+        })
+      }
+      const DK = 'domain-r1-D1'
+      const go = await frameRun({ cards: { taken: [{ id: DK, pick: 'A', reversible_by: 'a mock is only a mock' }] } })
+      if (go.result && go.result.status === 'NEEDS_OWNER') dbad.push('frame settle: a domain owner question taken as a reversible pick still stopped with NEEDS_OWNER')
+      else if (!go.logs.some(m => /mocking continues/.test(m))) dbad.push(`frame settle: the run did not continue to mocking: ${go.error ? go.error.message : go.logs.slice(-2).join(' / ')}`)
+      const hard = await frameRun({ cards: { cards: [{ id: 'F-1', question: 'q', what_happens: 'w', pick: 'p', alternative: 'a', source: 's', default: 'd', deadline: 'x', covers: [DK], hard: 'irreversible' }] } })
+      if (!hard.result || hard.result.status !== 'NEEDS_OWNER' || (hard.result.decision_cards || []).length !== 1) dbad.push('frame settle: a hard domain card did not stop the run with only that card')
+      const none = await frameRun({ finding: false })
+      if (!none.result || none.result.status !== 'NEEDS_OWNER') dbad.push('frame settle: a domain gate blocked with no residuals did not stop with NEEDS_OWNER')
+      const fix = await frameRun({ fixable: true, cards: { taken: [{ id: DK, pick: 'A', reversible_by: 'x' }] } })
+      if (!fix.result || fix.result.status !== 'NEEDS_OWNER') dbad.push('frame settle: an open domain defect was taken as a pick instead of stopping')
+    }
     if (dbad.length) { failed++; console.log(`FAIL design self-test:\n  - ${dbad.join('\n  - ')}`) }
-    else console.log('ok   design self-test: proof repair, stuck checks go to the owner, frame answers keep the cache, feedback preview lands early')
+    else console.log('ok   design self-test: proof repair, stuck checks go to the owner, frame answers keep the cache, feedback preview lands early, the frame stops only for hard owner calls')
   }
   // 15. Mid-run steering (steer.py), under the same mock runtime and on a real temp run folder:
   //   a. every agent prompt in every template starts with the one steering preamble, naming its own label;
