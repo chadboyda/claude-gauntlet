@@ -142,10 +142,10 @@ if (n > 1) votes = await parallel(['the owner: use the taste words and exemplars
 const final = await step('final', `Make the final design${n > 1 ? ' from the winner plus the grafts' : ''}. ${n > 1 ? `Votes: ${JSON.stringify(votes)}\n` : ''}Comps: ${JSON.stringify(comps)}\nWrite ${OUT}/final/spec.md (at most 10 KB: components, states, exact copy, interactions, a11y) and ${OUT}/final/index.html with phone and desktop shots.`, { phase: 'Directions', schema: WORK })
 
 let what = `the final comp and spec in ${OUT}/final/ (render it; compare with ${OUT}/current/ and ${OUT}/exemplars/)`
-let fixTask = `Fix the comp and spec in ${OUT}/final/, re-shoot phone and desktop, and read every PNG.`
+let fixTask = `Fix the comp and spec in ${OUT}/final/, re-shoot phone and desktop, and read every PNG.`, b = null
 if (final && to !== 'preview') {
   phase('Build')
-  const b = await step('build', `Build ${OUT}/final/spec.md as drawn, in a worktree on a branch of the brief's repo, with tests. Run it with realistic data; shoot every state, phone and desktop, into ${OUT}/build/. ${SHIP('pr')} Return the PR, branch and screenshot paths.`, { phase: 'Build', schema: WORK })
+  b = await step('build', `Build ${OUT}/final/spec.md as drawn, in a worktree on a branch of the brief's repo, with tests. Run it with realistic data; shoot every state, phone and desktop, into ${OUT}/build/. ${SHIP('pr')} Return the PR, branch and screenshot paths.`, { phase: 'Build', schema: WORK })
   if (b) {
     what = `the built change ${JSON.stringify(b)}: run it and compare with ${OUT}/final/`
     fixTask = `Fix on the PR branch, rerun the tests, re-shoot ${OUT}/build/, and push one commit.`
@@ -153,5 +153,5 @@ if (final && to !== 'preview') {
 }
 const rounds = final ? await gate(what, lenses(['intent', 'taste', 'polish']), fixTask) : 0
 let shipped = null
-if (final && ORDER.indexOf(to) > 1) shipped = await step('ship', SHIP(to), { phase: 'Report', schema: WORK })
+if (b && ORDER.indexOf(to) > 1) shipped = await step('ship', `${SHIP(to)} PR: ${JSON.stringify(b)}`, { phase: 'Report', schema: WORK })
 return await finish(final && { final, shipped }, `Make annotated before/after screenshots with numbered callouts burned in, into ${OUT}/report/: today vs the result on phone and desktop, plus each key state; at most 6 for the owner.`, rounds)

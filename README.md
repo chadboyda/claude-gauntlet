@@ -99,6 +99,8 @@ every finished step, strict risk holds the merge, and security and money lenses 
 
 ## What each past failure maps to
 
+F-numbers are from the Oct-Nov retrospective; the last 9 rows are the run classes from the Dec 8 audit.
+
 One line in a prompt or one check in code, never a new phase. `core` = `scripts/core.js`.
 
 | Failure | Covered by |
@@ -130,6 +132,15 @@ One line in a prompt or one check in code, never a new phase. `core` = `scripts/
 | F25 explicit instructions overridden | BASE: steer notes "win"; reviewers: "an unfollowed note is a high finding" |
 | F26 a surface left out | `ui` current: every state; `build` scout: "every place the change must be wired" |
 | F27 decisions left open | report: at most 3 calls with undo; `held` list; `outcome.json` |
+| Killed to add a note (13 of 20 old kills) | `steer.py`: a note reaches the next step; no stop, edit and relaunch |
+| BLOCKED at the cap (12 gauntlet runs) | `gate` ends with residuals; `result` gives BLOCKED only with no deliverable |
+| Stopped for the owner (121 cards, 5 spec stops) | BASE: "Decide, never ask"; hard stops become `held`, the rest of the run finishes |
+| Errored agents, null results | `step`: one retry, then a reported gap; `parallel` results are null-safe |
+| Stalled behind a stop or a timer | no cards, no timers; long commands in the background with Monitor |
+| Resume cache misses (384 steps) | prompts carry no times, answers or notes; same `scriptPath` and args on resume; never copy a new template mid-run |
+| Usage-limit refusals | refused steps are gaps, not reruns; resume with `resumeFromRunId` once the limit lifts |
+| G1 skill-proof reruns (65 agents) | removed: no proof reruns |
+| Crash or restart | resume on the same script reuses every finished step (checked in `check-workflows.mjs`) |
 
 ## Portability
 
