@@ -9,7 +9,6 @@ owner:
   display_name: "<how posts and reports refer to the owner, or empty>"
   time_zone: "<IANA zone, e.g. America/New_York>"
   test_inbox: "<address for real test sends>"
-  decision_timer_minutes: 20          # default applies to a tie or decision card after this long
 
 skills:                                # role -> installed skill name (invoked with the Skill tool)
   intent: "<skill that writes the intent brief>"
@@ -132,7 +131,7 @@ sizing:
 readability:
   phone_screens_max: 8                    # G5: the most phone screens (at 390) a brief may budget without the owner's OK
 
-concurrency: { headless_browsers: 6, perf_traces: 1, workflows: 3, test_suites_per_repo: 1, test_suites_total: 2 }
+concurrency: { headless_browsers: 6, perf_traces: 1, workflows: 4, test_suites_per_repo: 1, test_suites_total: 2 }
 spend: { per_run_usd: null, per_paid_batch_usd: null }
 
 people:

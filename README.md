@@ -1,19 +1,24 @@
 # gauntlet
 
-`/gauntlet <ask>` runs any piece of work (a screen, an email, a feature, a plan, a dashboard, a piece of art) through one spine that keeps quality high and predictable:
+`/gauntlet <ask>` runs a piece of work (a screen, an email, a feature, a ship, a piece of art, or one small fix) through a
+small workflow template shaped like the hand-written runs that got first-look approvals: real context, the owner's own
+words as the bar, 3 directions and judges where taste matters, 2-4 review lenses, a bounded fix loop, and a short report.
 
-1. **Intake**: save the verbatim ask, restate it, resolve ambiguity, extract constraints, read the history.
-2. **Ground truth**: real screens, code, data, domain mechanic, every surface, brand, exemplars.
-3. **Frame**: an intent brief with the 5-second question, states, word budget and touch-list.
-4. **Diverge**: real-context options (3 directions, or a 12-up sheet for art).
-5. **Judge**: a calibrated panel with the owner's rubric, a cold reader and an evidence lens.
-6. **Converge**: build the winner plus grafts, measured polish.
-7. **Gate loop**: read-only lenses, optional skeptic, one fixer per surface, re-gate; caps, plateau detection, and exit states `PASS`, `PASS_WITH_RESIDUALS` or `BLOCKED` with the exact residual list.
-8. **Verify**: coverage, nothing lost, mock vs build, render lint, evidence, real use.
-9. **Package**: one review page with annotated before/after, scores, findings, skills used and at most 3 decision cards.
-10. **Ship and learn**: through live for builds, then the owner's feedback goes back into the rubric.
+A run **decides and reports**. It settles calls from the owner's written words or takes the reversible pick, and lists at
+most 3 of them at the end. It stops only before moving money, writing prod data, sending to customers, weakening
+security or privacy, merging a strict-risk change, or paid spend over the cap, and even then it finishes everything
+else and lists the held item. It ends `PASS`, `PASS_WITH_RESIDUALS` (with the list) or `BLOCKED` (no deliverable).
 
-It is built from a retrospective of 113 real gauntlet runs. The short version of what it learned: first-look approvals come from real context plus the owner's own words used as hard constraints; most misses were intent, premise and scope misses, or findings that were found and then ignored; adversarial review pays off for correctness, security, money and numbers; for art, a sheet of many options beats rounds of refinement; refinement rounds plateau, and only new input moves them.
+| Template | Use for | Agents |
+|---|---|---|
+| `small.js` | one line of copy, one bug, one tweak | 2-5, minutes |
+| `ui.js` | a screen, a redesign, a dashboard | 12-20 |
+| `build.js` | a feature, a filter, an endpoint | 6-15 |
+| `ship.js` | review, fix, merge and verify a change that exists | 5-12 |
+| `copy.js` | emails, page copy, announcements | 12-18 |
+| `art.js` | key art, share images, illustrations | 7-10 |
+
+Each template is 12-15 KB, including the shared core (`skills/gauntlet/scripts/core.js`, synced into every template).
 
 ## Install
 
@@ -64,123 +69,67 @@ install with `claude plugin marketplace add <owner/repo>` then `claude plugin in
 | `brand_voice` (optional) | none | - | skipped (optional) |
 | `market_research` (optional) | `marketing-skills:competitors` | [coreyhaines31/marketingskills](https://github.com/coreyhaines31/marketingskills) | skipped (optional) |
 
-`python3 skills/gauntlet/scripts/setup.py --self-test` checks the registry schema, that every source is a public GitHub
-repo, and the matching. `node skills/gauntlet/scripts/check-workflows.mjs` checks the templates, including the role
-fallbacks.
-
-## Configure
-
-All personal and company specifics live outside the plugin:
-
-1. Run `/gauntlet setup`, or copy `profile.example.md` to `~/.config/gauntlet/profile.md` (or set `GAUNTLET_PROFILE`).
-2. Fill in the skill-role map, voice source, image models, review tools, deploy steps, delivery surfaces, bans, permissions, caps, people, the owner rubric, anti-exemplars and the calibration set.
-3. Optionally add `.claude/gauntlet.md` in a project to override keys for that project.
-
-The gauntlet also reads the project's `CLAUDE.md` files and the memory directory. Precedence: ask > project overlay > profile > plugin defaults.
-
 ## Use
 
 ```
-/gauntlet redesign the account settings page so plan limits are obvious
-/gauntlet --track copy --size s rewrite the welcome email, keep the gif
-/gauntlet --track ui,build --stop-at live add a "last used" row to sign-in
-/gauntlet --dry-run plan next quarter's onboarding experiments
-/gauntlet verify-live https://example.com/pricing
-/gauntlet feedback
-/gauntlet learn
+/gauntlet rewrite the 404 line so a lost visitor knows what to do next
+/gauntlet --template ui redesign the account settings page so plan limits are obvious
+/gauntlet --template build --stop-at pr add an owner filter to the stats page
+/gauntlet steer make the header bigger
 ```
 
-Flags: `--track`, `--size s|m|l`, `--stop-at mock|preview|merge|live`, `--dry-run`, `--no-ship`, `--variants N`, `--budget $`, `--resume`.
+Flags: `--template`, `--stop-at preview|pr|merge|live`, `--budget $`, `--resume`, `--dry-run`. A note sent while a run
+works goes in with `steer.py <run> "<words>"`: the next agent step reads it, the prompt never changes, so a resume still
+reuses every finished step. Without the Workflow tool, `scripts/run-local.mjs` runs a template with one headless
+`claude -p` per step and prints agents, tokens, cost and wall time.
 
-`/gauntlet` is the opt-in to multi-agent workflows: the command copies the matching template into the run folder and runs it with the Workflow tool at every size, recording the choice in `orchestration.json`. It runs the same phases inline with subagents only when the Workflow tool is absent or fails to start, and an inline run still owes every skill role and the review page (`report-check.py` checks all three). Smoke and test runs (`--quiet`, `--smoke`, `--test`, `GAUNTLET_NO_OPEN`, or any headless session) never open a page or send a preview. Headless runs (`claude -p "/gauntlet ..."`) need `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, or the session stops the background workflow 10 minutes after its last turn.
+## Helpers (under 20 KB together)
 
-## Steering a running run
+- `scripts/run.py`: the run folder (`ask.md`, `run.json`, `facts.json`, `calls.jsonl`, `spend.jsonl`, `outcome.json`),
+  the spend cap, the protected owner facts and dates check, and `finish` (state, found = fixed + refuted + deferred +
+  open, at most 3 calls, agents, tokens, active and wall time).
+- `scripts/steer.py`: owner notes into a running run; `open` lists notes no step applied.
+- `scripts/core.js`: the shared prompt (about 1.4 KB plus an 800-character brief), the lens catalog, typed findings,
+  one retry per failed agent, the bounded fix loop, the stop point and the owned ship step with a live check.
 
-New owner notes go in while the run works, through the steering inbox:
+`node skills/gauntlet/scripts/check-workflows.mjs [--sync]` checks every template (pure meta, parses, no resume-breaking
+calls, phases declared, same core, 5-15 KB) and runs each one under a mock runtime: small asks take 2-4 agents, a
+failed agent gets one retry and never aborts the run, the fix cap ends with residuals, findings add up, a resume reuses
+every finished step, strict risk holds the merge, and security and money lenses run only when the ask touches them.
 
-```
-python3 skills/gauntlet/scripts/steer.py <runDir> "<the owner's words, verbatim>"
-```
+## What each past failure maps to
 
-The main session uses `steer.py`: not a message to workflow agents, and not a new run. The note takes effect at the next agent step, so the owner never waits for a round to end. Every agent reads `<runDir>/steer.md` first, files each new block into the round's `notes.json` and `brief.md` (marked steered) and records it in `steer-ack.jsonl`. Before packaging, `steer.py check` must show every block filed, acknowledged and applied, or the run gets one more fix pass and never delivers a PASS with a note open. A note that lands after packaging is caught by `steer.py check <runDir>`, which the main session runs before any report (resume if it exits 1). A resumed run picks up blocks added while it was stopped when it is passed a new `invocation`.
+One line in a prompt or one check in code, never a new phase. `core` = `scripts/core.js`.
 
-## Known residuals
-
-The owner-OK and owner-date guards fail closed: anything they cannot parse counts as "not OK to share" or "date not
-owner-set", so a gap there blocks work and asks for a card, never lets a share or an agent date through. These gaps
-remain (tracked in issue #2):
-
-- **Date spellings the finder does not read** pass `text-audit.py dates` unflagged: bare month/day forms outside the
-  documented set ("Phase 2 - 12/18" with a hyphen, "Go-live 12/18", "Kickoff 12/18", "Phase 2 (12/18)", "The 12/18
-  launch", "Monday 12/14", "Week of 12/14", "12/14 - 12/18"), and the second day in "Dec 8 or 9" and "Dec 8/9". A date
-  followed by a clock time ("Feb 2 at 9am") is treated as a timestamp by design.
-- **Strict refusals that need a card or a rewrite:** any owner message after the share yes (even "thanks!") means
-  asking again; an owner date mentioned in chat after intake needs a date card ("Use <date> for <what>?"); a measured
-  window must carry its year on each end ("Nov 1, 2026 to Nov 30, 2026"); a share to a channel, the public or a
-  person needs its own card.
-
-## Layout
-
-```
-gauntlet/
-  .claude-plugin/plugin.json
-  commands/gauntlet.md                  /gauntlet entry point, flags and /gauntlet setup
-  hooks/hooks.json                      one-time SessionStart hint to run setup when there is no profile
-  profile.example.md                    every profile key, neutral placeholders
-  skills/basic-<role>/SKILL.md          short built-in basics used when a role has no skill
-  skills/gauntlet/
-    SKILL.md                            router: config, S0 intake, track/size/risk, spine, gates, audit
-    registry.json                       public skills per role, with install commands and fallbacks
-    references/
-      ui-design.md  copy-email.md  feature-build.md  research-plan.md  dashboard-data.md  visual-art.md
-      gates.md                          G0-G17, thresholds, judge lens prompts, calibration, schemas
-      loops.md                          fix/re-gate loop, plateau, exit states, steering, concurrency
-      deliverables.md                   review page, annotated shots, decision cards, previews
-      failure-modes.md                  each logged failure and its guard
-    workflows/
-      design-gauntlet.js                ui, data, art
-      copy-gauntlet.js                  copy, email, pages, announcements, comms
-      build-gauntlet.js                 build, tool, app, pipeline, experiment, review, ops
-      research-gauntlet.js              research, plans, strategy, analysis
-    scripts/
-      shoot.mjs                         captures at 1440 then 390, light and dark, with text, first screen, outline
-      render-lint.mjs                   overflow, distorted or cropped images, split prices and dates, CSS, layout shift
-      annotate.mjs                      burned-in numbered callouts; labeled side-by-sides
-      cdp.mjs                           shared Chrome DevTools driver (Node 22, no npm packages)
-      brand-check.py                    palette diff against the brand sheet, beige surfaces, banned fonts
-      text-audit.py                     words | headings | protected (date-guard) | dates | kept-dates | screens | noise
-                                        | snapshot | facts-baseline | facts-guard | lint
-      date-check.py                     weekday+date pairs, freeze windows, freeze and deadline dates in copy and posts
-      owner_quote.py                    an owner OK is an owner block or answer given after the item was proposed
-      parity-check.py                   element-level parity with an approved reference; duplicate heroes
-      publish-check.mjs                 share compliance; visual diff after a conversion or a publish read-back
-      report-check.py                   the orchestrator's report gate: every PNG opened, read-back passed
-      open-review.py                    opens the review page once for a real owner run; never for smoke, test or headless runs
-      coverage.py                       G8 coverage table from scope.json and not-done lists
-      constraints-check.py              every constraint met or changed with the owner's OK
-      steer.py                          steering inbox: add an owner note mid-run; pending, fold, done, check
-      spot-sample.py                    random plus known-bad samples that never repeat (G17)
-      gauntlet_profile.py               reads the profile's YAML block without third-party packages
-      setup.py                          maps installed skills to roles, writes the profile, plans and runs installs
-      check-workflows.mjs               validate templates
-      portability_scrub.py              personal/company terms in files and git history
-```
-
-## Workflow templates
-
-Plain JavaScript Workflow scripts with an `export const meta` literal, pipelines by default, typed schemas (severity enum, no regex parsing), a judge panel, optional skeptic refute, and a bounded fix and re-gate loop (cap 3 for design, copy and plans, 4 for code; plateau detection with a reframe round; never more than 4). They return `status`, scores by round, ledger counts (found = fixed + refuted + deferred + open), residuals with evidence, decision cards and the review page path.
-
-The orchestrator also writes `<run>/run-settings.json` (`goal`, `reading`, `audience`, `targets`, `exemplars`, the same values as the args): prompts point to it instead of embedding the run context, so the resume cache survives an edit. Shared args: `goal` (verbatim ask, required), `runDir` (required, never `/tmp`), `profile`, `track`, `size`, `risk`, `stopAt`, `noShip`, `targets`, `exemplars`, `skills` (role to skill map from the profile), `toolsDir`, `reading`, `maxRounds`, `calibrate`, `audience`, `answers`, `budgetUsd`, `costOk`, `voice`, `calibration`, `concurrency` (browsers, workflows, test suites per repo and in total), `channels`, `firstScreenWords`, `antiExemplars`, `bannedModels`, `deliverWithinMinutes`, `yieldTarget`, `feedback` (runs the feedback round), `postMetrics` (metrics posted to chat need the chart role). Track-specific args are documented at the top of each template.
-
-Skill proof is mechanical: every step declares the skill roles it must run, its typed proof goes into a run-wide skill log that becomes `skills.json`, a missing role reruns the step, and any gap left blocks the run. Hard checks (exemplar side-by-sides, G3 brand measures, G5 readability measures, coverage, nothing-lost, render lint) are lens fields the gate checks in code, not prose. Results also carry `gaps`, `owner_pick`, `follow_through` and `must_open` (the PNGs the main session must open itself).
-
-All four templates share one core block between the `gauntlet core v2 BEGIN/END` markers. Edit it in one template, copy it to the other three, then run:
-
-```
-node skills/gauntlet/scripts/check-workflows.mjs
-```
-
-It checks that each template parses (`node --check`, bare and wrapped the way the runtime runs it), that `meta` is a pure literal, that every phase used is declared, that no resume-breaking calls are used, that every `${TOOLS}/` helper a template names exists, and that the core block is identical everywhere.
+| Failure | Covered by |
+|---|---|
+| F1 wrong object | core `intake`: "Name the object (surface, repo, reader) and the decision it serves" |
+| F2 wrong premise | every step reads `ask.md`; `intent` lens: "does it do the job the ask names, in the owner's words?" |
+| F3 skills claimed, not run | lens prompts name the skill; BASE: "Use named skills via the Skill tool" (no proof reruns) |
+| F4 ends "failed" or at the cap | core `gate`: "the cap ends with residuals, never a dead stop"; `result` states |
+| F5 silent "clean" | `FIND` severity enum; `run.py finish` found = fixed + refuted + deferred + open |
+| F6 scope cut silently | `intent` lens: "Check each must-keep item and done_when"; `facts.json` keep + `facts-check` |
+| F7 overreach, invented defaults | `small`: "touch nothing else"; BASE: "invent no dates"; every call logged with its undo |
+| F8 build drifts from the comp | `ui` build: "as drawn"; review: "compare with out/final" |
+| F9 mocks out of context | `ui` directions: "real styles, tokens, assets and copy (no blank canvas)" |
+| F10 slop art | `art`: judges hold past rejections; banned models; "no generic AI look" |
+| F11 unreadable output | report: at most 8 lines, at most 3 calls, plain words, no IDs; annotated shots |
+| F12 over-correction | `ui` current: "what must stay (visual language, liked parts)"; owner facts kept |
+| F13 not verified live | `SHIP.live`: "check it live ... Deploy green is not done" |
+| F14 unverified facts | `correctness` lens: "cross-check one number against the real source"; calls carry `--why` |
+| F15 ship step dropped | owned `ship` step in `build` and `ship`; `stopAt` |
+| F16 orchestration hygiene | BASE: unique `out/<step>/`, background plus Monitor; at most 4 runs; never message agents |
+| F17 asking instead of acting | BASE: "Decide, never ask" |
+| F18 stakeholder output not ready | hard stop on customer sends; report goes to the owner only |
+| F19 reject-only gates | `FIND` requires `fix`; fixer may fix, refute or defer, never just refuse |
+| F20 merged before its gate | `SHIP`: merge only after CI green and every thread answered; strict risk stops at a PR |
+| F21 answers not applied, padded dates | no cards; `steer.py ack`/`open`; `facts-check` flags invented dates |
+| F22 tested is not shipped | `correctness` lens checks the real source; `SHIP.live` checks the shipped thing |
+| F23 interim output shown early | one report at the end; no milestone previews |
+| F24 stale or duplicate runs | `intake`: "Find what exists (PRs, branches, past runs) so no done work is redone"; resume, never restart |
+| F25 explicit instructions overridden | BASE: steer notes "win"; reviewers: "an unfollowed note is a high finding" |
+| F26 a surface left out | `ui` current: every state; `build` scout: "every place the change must be wired" |
+| F27 decisions left open | report: at most 3 calls with undo; `held` list; `outcome.json` |
 
 ## Portability
 
