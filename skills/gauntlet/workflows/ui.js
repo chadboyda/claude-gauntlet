@@ -98,6 +98,7 @@ async function gate(what, keys, fixTask, one) {   // the cap ends with residuals
     const set = (ids, st) => (ids || []).forEach(x => { const f = open.find(y => y.id === String(x.id || x)); if (f) { f.status = st; f.why = x.why || '' } })
     if (fx) { set(fx.fixed, 'fixed'); set(fx.refuted, 'refuted'); set(fx.deferred, 'deferred') }
     keys = [...new Set(LEDGER.filter(f => f.g && f.severity !== 'low' && f.status !== 'refuted').flatMap(f => f.g))]   // re-check lenses that found something
+    if (!keys.length) break
   }
   return Math.min(round, ROUNDS)
 }
@@ -134,8 +135,8 @@ const to = target()
 
 phase('Understand')
 const [now, ex] = await parallel([
-  () => step('current', `Capture today's surface with real data, every state (empty, loading, error, one, many), phone 390 and desktop 1440, into ${OUT}/current/. List its problems and what must stay (visual language, liked parts).`, { phase: 'Understand' }),
-  () => step('exemplars', `Screenshot 4-6 best-in-class examples into ${OUT}/exemplars/ (start with the brief's, incl. the owner's best screens). Name the 5 patterns that make them great.`, { phase: 'Understand', effort: 'low' }),
+  () => step('current', `Capture today's surface with real data, every state (empty, loading, error, one, many), phone 390 and desktop 1440, in ${OUT}/current/. List problems and what must stay (visual language, liked parts).`, { phase: 'Understand' }),
+  () => step('exemplars', `Screenshot 4-6 best-in-class examples in ${OUT}/exemplars/ (the brief's first, incl. the owner's best screens). Name the 5 patterns that make them great.`, { phase: 'Understand', effort: 'low' }),
 ])
 
 phase('Directions')

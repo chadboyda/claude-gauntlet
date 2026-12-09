@@ -94,6 +94,7 @@ async function gate(what, keys, fixTask, one) {   // the cap ends with residuals
     const set = (ids, st) => (ids || []).forEach(x => { const f = open.find(y => y.id === String(x.id || x)); if (f) { f.status = st; f.why = x.why || '' } })
     if (fx) { set(fx.fixed, 'fixed'); set(fx.refuted, 'refuted'); set(fx.deferred, 'deferred') }
     keys = [...new Set(LEDGER.filter(f => f.g && f.severity !== 'low' && f.status !== 'refuted').flatMap(f => f.g))]   // re-check lenses that found something
+    if (!keys.length) break
   }
   return Math.min(round, ROUNDS)
 }
