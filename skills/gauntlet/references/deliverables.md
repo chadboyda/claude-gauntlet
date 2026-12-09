@@ -48,6 +48,7 @@ Self-contained: relative images, tokens with light and dark, no markdown report,
 Each card: the question, what happens if yes, my pick, the alternative, real numbers, the metric that matches the question, the source (owner or a stakeholder, never an agent's unagreed plan), a default, and a deadline.
 - Build them inline as a decision pack so the owner answers in place.
 - At most 3 per delivery; everything else the run decides itself, using the ledger and standing permissions.
+- Settle before asking: an item a standing source answers (rules, answers, ledger, the owner's quoted words, the targeted tickets, the profile, CLAUDE.md files, memory) is settled with the quoted line, never carded. Where a stop is being decided (the build spec, the design frame), an item with a clear, reversible pick (behind a switch or off by default, no money, no customer promise, no privacy loss) is taken and listed on the review page under "Picks taken for you (not blocking)". Only an irreversible, money, price, customer-message or privacy and security call that no source settles blocks.
 - Questions to stakeholders go out together with the visuals and recommendations, images in reading order.
 
 ## Previews and timing
