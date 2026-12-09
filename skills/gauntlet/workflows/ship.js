@@ -44,7 +44,7 @@ const FIND = OBJ({ findings: { type: 'array', items: OBJ({ severity: { type: 'st
 const FIXED = OBJ({ fixed: LIST, refuted: WHY, deferred: WHY, held: LIST, summary: STR }, ['fixed', 'refuted', 'deferred', 'summary'])
 const REPORT = OBJ({ summary: STR, preview: LIST, calls: LIST, facts_problems: LIST, open_notes: LIST }, ['summary', 'preview', 'calls'])
 const LEDGER = [], GAPS = [], HELD = []
-let AGENTS = 0, CTX = BASE, B = { brief: String(A.brief || ''), taste: [], exemplars: [], lenses: [], risk: {} }
+let AGENTS = 0, CTX = BASE, B = { brief: String(A.brief || ''), taste: [], exemplars: [], lenses: [], risk: A.risk || {} }
 
 async function step(label, prompt, o) {   // one retry, then go on and report the gap
   for (let i = 0; i < 2; i++) {
@@ -65,11 +65,11 @@ function setBrief(r) {
 }
 async function intake(extra) {
   const r = await step('intake', `INTAKE: only you read the big context: ${RUN}/ask.md, ${JSON.stringify(A.sources || [])}, CLAUDE.md and memory files.
-- Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs) so no done work is redone.
+- Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs); redo no done work.
 - Write ${RUN}/context.md (at most 10 KB, sourced excerpts) and ${RUN}/facts.json ([{fact, quote, source, keep: true}]: owner dates, numbers, names, promises, must-keep).
 - Settle open questions from the sources; log each (run.py call).
-- Return a brief (at most 800 chars: goal, object, decisions with short quotes, must-keep, done_when, repo, worktree), taste words verbatim (at most 4), exemplars, 2-4 lenses (security only for auth or user data; money only for payments, prices, refunds, payouts), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
-  setBrief(r || { brief: `${B.brief} (intake returned nothing; read ask.md yourself)` })
+- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
+  setBrief(r || { brief: `${B.brief} (no intake: read ask.md)` })
 }
 function lenses(dflt) {   // 2-4; security and money only when the ask touches them
   const r = B.risk || {}, pick = A.lenses || ((B.lenses || []).length ? B.lenses : dflt)
@@ -82,30 +82,35 @@ async function gate(what, keys, fixTask, one) {   // the cap ends with residuals
   let round = 1
   for (; round <= ROUNDS; round++) {
     const seen = LEDGER.map(f => `${f.id} ${f.status}: ${f.title}`), groups = one ? [keys] : keys.map(k => [k])
-    const got = await parallel(groups.map(g => () => step(`review:${g.join('+')}:r${round}`, `Review round ${round}. Lens: ${g.map(k => LENSES[k]).join(' ALSO ')}\nReview: ${what}\nAlready logged (raise again only if its fix did not work): ${JSON.stringify(seen)}\nChange nothing. Real, concrete findings only; empty when clean.`, { phase: 'Review', schema: FIND })))
+    const got = await parallel(groups.map(g => () => step(`review:${g.join('+')}:r${round}`, `Review round ${round}. Lens: ${g.map(k => LENSES[k]).join(' ALSO ')}\nReview: ${what}\nLogged (raise again only if its fix failed): ${JSON.stringify(seen)}\nChange nothing. Real, concrete findings only.`, { phase: 'Review', schema: FIND })))
     let n = 0
     got.forEach((r, i) => ((r && r.findings) || []).forEach(f => {
       const low = f.severity === 'low'
-      LEDGER.push({ id: `${groups[i].join('+')}-r${round}-${++n}`, round, ...f, status: low ? 'deferred' : 'open', why: low ? 'low: listed, not fixed' : '' })
+      LEDGER.push({ id: `${groups[i].join('+')}-r${round}-${++n}`, g: groups[i], ...f, status: low ? 'deferred' : 'open', why: low ? 'low: listed, not fixed' : '' })
     }))
     const open = LEDGER.filter(f => f.status === 'open')
-    keys = groups.filter((g, i) => ((got[i] || {}).findings || []).some(f => f.severity !== 'low')).flat()   // re-check lenses that found something
     log(`review r${round}: ${n} new, ${open.length} open medium+`)
     if (!open.length) break
     if (round === ROUNDS) { log(`fix cap: ${open.length} open go to the report as residuals`); break }
     const fx = await step(`fix:r${round}`, `${fixTask}\nFix each finding, refute it with evidence, or defer it (only out of scope or a hard stop). Run ${PY}/run.py facts-check ${RUN} <changed text files>. Put every id in fixed, refuted or deferred.\n${JSON.stringify(open)}`, { phase: 'Fix', schema: FIXED })
     const set = (ids, st) => (ids || []).forEach(x => { const f = open.find(y => y.id === String(x.id || x)); if (f) { f.status = st; f.why = x.why || '' } })
     if (fx) { set(fx.fixed, 'fixed'); set(fx.refuted, 'refuted'); set(fx.deferred, 'deferred') }
+    keys = [...new Set(LEDGER.filter(f => f.g && f.severity !== 'low' && f.status !== 'refuted').flatMap(f => f.g))]   // re-check lenses that found something
   }
   return Math.min(round, ROUNDS)
 }
 const ORDER = ['preview', 'pr', 'merge', 'live']
-function target() {   // strict risk stops at a merge-ready PR
+function target() {   // strict or unknown risk stops at a merge-ready PR
   const s = ORDER.includes(A.stopAt) ? A.stopAt : DEFAULTS.stopAt
-  if ((B.risk || {}).strict && ORDER.indexOf(s) > 1) { HELD.push(`merge and ship (strict risk; asked to go to ${s})`); log('strict risk: stopping at a merge-ready PR'); return 'pr' }
+  if ((B.risk || {}).strict !== false && ORDER.indexOf(s) > 1) { HELD.push(`merge and ship (strict or unknown risk; asked: ${s})`); return 'pr' }
   return s
 }
 const PRS = 'Push the branch, open a PR to the default branch, get CI green, answer every review thread'
+const ready = s => {   // open critical or high findings stop the ship at the PR
+  const hi = LEDGER.some(f => f.status === 'open' && SEV.indexOf(f.severity) < 2)
+  if (hi && ORDER.indexOf(s) > 1) HELD.push('merge and ship: open critical or high findings')
+  return hi ? 'pr' : s
+}
 const SHIP = s => ({ preview: 'Open no PR; leave the preview and screenshots ready.', pr: `${PRS}. Do not merge.`, merge: `${PRS}, then merge by the repo rules. Do not deploy.`,
   live: `${PRS}, merge, deploy by the repo docs, then check it live: load the real page or endpoint and quote what you saw. Deploy green is not done.` })[s]
 function result(deliverable, extra) {
@@ -113,9 +118,9 @@ function result(deliverable, extra) {
   return { status: !deliverable ? 'BLOCKED' : res.length || GAPS.length ? 'PASS_WITH_RESIDUALS' : 'PASS', residuals: res, held: HELD, gaps: GAPS, findings: LEDGER, agents: AGENTS, deliverable, ...extra }
 }
 async function finish(deliverable, task, rounds) {
-  const rep = await step('report', `REPORT. ${task || ''}\nFrom ${RUN}/calls.jsonl pick the 3 calls the owner most needs, plain words, no IDs: what, why (source), how to undo. Return the problems from ${PY}/steer.py open ${RUN} and ${PY}/run.py facts-check ${RUN} <deliverable text files>. Summary: at most 8 short lines. Deliverable: ${JSON.stringify(deliverable)}`, { phase: 'Report', schema: REPORT, effort: 'low' })
+  const rep = await step('report', `REPORT. ${task || ''}\nFrom ${RUN}/calls.jsonl pick the 3 calls the owner most needs (plain words, no IDs: what, why, how to undo). Return problems from ${PY}/steer.py open ${RUN} and ${PY}/run.py facts-check ${RUN} <text files>. Summary: 8 short lines max. Deliverable: ${JSON.stringify(deliverable)}`, { phase: 'Report', schema: REPORT, effort: 'low' })
   const r = rep || {}
-  ;[...(r.facts_problems || []), ...(r.open_notes || [])].forEach((t, i) => LEDGER.push({ id: `report-${i + 1}`, severity: 'high', title: String(t), fix: 'fix on a resume', status: 'open' }))
+  ;[...(r.facts_problems || []), ...(r.open_notes || [])].forEach((t, i) => LEDGER.push({ id: `report-${i + 1}`, severity: 'high', title: String(t), status: 'open' }))
   return result(deliverable, { summary: r.summary, preview: r.preview || [], calls: (r.calls || []).slice(0, 3), rounds })
 }
 // ---- gauntlet core v3 END ----
@@ -125,5 +130,5 @@ await intake(' Name each PR, branch, worktree and head SHA in the brief.')
 const to = target()
 const rounds = await gate('the PRs and branches named in the brief, at their current heads (the diff against the default branch)', lenses(['code', 'intent']), 'Fix on each PR branch (one commit and one push per repo), with tests; match any API contract change on the other side; rerun the touched tests.')
 phase('Ship')
-const shipped = await step('ship', `${SHIP(to)} Before a merge: main merged into the branch, CI green on the latest head, migration numbers checked against the default branch, every review thread answered. Return what you did, the SHAs, and the live evidence (what you loaded and saw).`, { phase: 'Ship', schema: WORK })
+const shipped = await step('ship', `${SHIP(ready(to))} Before a merge: main merged into the branch, CI green on the latest head, migration numbers checked against the default branch, every review thread answered. Return what you did, the SHAs, and the live evidence (what you loaded and saw).`, { phase: 'Ship', schema: WORK })
 return await finish(shipped, 'Quote the live check. List anything held for the owner.', rounds)

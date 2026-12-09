@@ -3,7 +3,7 @@
 
   run.py init RUN --template T (--ask TEXT | --ask-file F) [--cap USD] [--stop-at S] [--at ISO]
   run.py call RUN "<the call, plain words>" --why "<source>" --undo "<how>"
-  run.py spend RUN USD --what "<paid step>" [--estimate]   exit 1 past the cap (or with no cap)
+  run.py spend RUN USD --what "<paid step>" [--estimate]   log real cost (or check first); exit 1 past the cap
   run.py facts-check RUN FILE...                          exit 1 if an owner fact is gone or a date invented
   run.py finish RUN --result RESULT.json [--wf RUN_ID]     write outcome.json; exit 1 if it does not add up
 """
@@ -32,7 +32,7 @@ def add_row(p, row):
 
 
 def spent(run):
-    return sum(float(r.get("usd", 0)) for r in rows(run / "spend.jsonl") if not r.get("estimate"))
+    return sum(float(r.get("usd", 0)) for r in rows(run / "spend.jsonl"))
 
 
 def init(a, run):
@@ -48,14 +48,13 @@ def init(a, run):
     print(run)
 
 
-def spend(a, run):
+def spend(a, run):   # --estimate checks before paying; without it the real cost is always logged
     cap, s = load(run / "run.json", {}).get("cap_usd"), spent(run)
-    if cap is None and a.estimate and a.usd > 0:
-        sys.exit(print(f"NO CAP: a ${a.usd:.2f} paid step needs a cap or the owner's OK. Hold it.") or 1)
-    if cap is not None and s + a.usd > float(cap):
-        sys.exit(print(f"OVER CAP: ${s:.2f} + ${a.usd:.2f} > ${float(cap):.2f}. Hold it for the owner's OK.") or 1)
-    add_row(run / "spend.jsonl", {"usd": a.usd, "what": a.what, "estimate": a.estimate, "at": now()})
-    print(f"ok: ${s + (0 if a.estimate else a.usd):.2f} spent")
+    if not a.estimate:
+        add_row(run / "spend.jsonl", {"usd": a.usd, "what": a.what, "at": now()})
+    if a.usd > 0 and (cap is None or s + a.usd > float(cap)):
+        sys.exit(print(f"OVER CAP ({cap}): ${s:.2f} spent + ${a.usd:.2f}. Hold paid steps for the owner's OK.") or 1)
+    print(f"ok: ${s + a.usd:.2f} of ${cap}")
 
 
 def facts_check(a, run):
@@ -81,12 +80,15 @@ def finish(a, run):
         problems.append(f"status {status!r} is not one of {STATES}")
     if len(fs) != sum(count.values()):
         problems.append(f"found {len(fs)} != fixed + refuted + deferred + open {count}")
-    if status == "PASS" and (res.get("gaps") or any(f.get("status") == "open" and f.get("severity") != "low" for f in fs)):
-        problems.append("PASS with open medium+ findings or gaps must be PASS_WITH_RESIDUALS")
+    acked = {r.get("n") for r in rows(run / "steer-ack.jsonl")}
+    notes = len(re.findall(r"^## steer \|", (run / "steer.md").read_text(), re.M)) if (run / "steer.md").exists() else 0
+    if status == "PASS" and (res.get("gaps") or set(range(1, notes + 1)) - acked or any(
+            f.get("status") in ("open", "deferred") and f.get("severity") != "low" for f in fs)):
+        problems.append("PASS with open notes, gaps or open or deferred medium+ findings must be PASS_WITH_RESIDUALS")
     if len(res.get("calls") or []) > 3:
         problems.append("more than 3 calls in the report")
     started = meta.get("started_at")
-    wall = round((datetime.now(timezone.utc) - datetime.fromisoformat(started)).total_seconds() / 60, 1) if started else None
+    wall = round((datetime.now(timezone.utc) - datetime.fromisoformat(started).astimezone()).total_seconds() / 60, 1) if started else None
     out = {"status": status, "template": meta.get("template"), "found": len(fs), **count,
            "residuals": res.get("residuals", []), "gaps": res.get("gaps", []), "held": res.get("held", []),
            "calls": (res.get("calls") or [r["call"] for r in rows(run / "calls.jsonl")])[:3],

@@ -52,8 +52,11 @@ for (const f of files) {
   try { execFileSync(process.execPath, ['--check', wrapped], { stdio: 'pipe' }) } catch (e) { ok(false, `${f}: does not parse: ${String(e.stderr).split('\n').slice(0, 4).join(' ')}`) }
 }
 rmSync(tmp, { recursive: true, force: true })
-const helpers = ['run.py', 'steer.py', 'core.js'].reduce((n, h) => n + Buffer.byteLength(readFileSync(join(here, h))), 0)
-ok(helpers < 20 * 1024, `helpers run.py + steer.py + core.js are ${(helpers / 1024).toFixed(1)} KB, want under 20 KB`)
+// helper code budget: run.py + steer.py + core.js, without the shared prompt and lens texts (budgeted as the prompt)
+const prompts = CORE.slice(CORE.indexOf('const BASE'), CORE.indexOf('const SEV'))
+const helpers = ['run.py', 'steer.py', 'core.js'].reduce((n, h) => n + Buffer.byteLength(readFileSync(join(here, h))), 0) - Buffer.byteLength(prompts)
+ok(Buffer.byteLength(prompts) < 3 * 1024, `shared prompt and lens texts are ${(Buffer.byteLength(prompts) / 1024).toFixed(1)} KB, want under 3 KB`)
+ok(helpers < 20 * 1024, `helper code (run.py + steer.py + core.js, prompts excluded) is ${(helpers / 1024).toFixed(1)} KB, want under 20 KB`)
 { // helper CLIs: steer notes, calls, spend cap, protected facts and dates
   const t = mkdtempSync(join(tmpdir(), 'gauntlet-help-')), py = (...a) => { try { execFileSync('python3', a, { stdio: 'pipe' }); return 0 } catch (e) { return e.status } }
   const S = join(here, 'steer.py'), R = join(here, 'run.py'), run = join(t, 'run')
@@ -67,8 +70,17 @@ ok(helpers < 20 * 1024, `helpers run.py + steer.py + core.js are ${(helpers / 10
   writeFileSync(join(t, 'doc.md'), 'Ship by Dec 12.')
   ok(py(R, 'facts-check', run, join(t, 'doc.md')) === 0, 'run.py facts-check: kept fact passes')
   writeFileSync(join(t, 'doc.md'), 'Ship by Dec 20.')
-  ok(py(R, 'facts-check', run, join(t, 'doc.md')) === 1, 'run.py facts-check: a lost owner date and an invented date fail')
-  ok(py(R, 'spend', run, '0.6', '--what', 'a') === 0 && py(R, 'spend', run, '0.6', '--what', 'b') === 1, 'run.py spend: over the cap exits 1')
+  ok(py(R, 'facts-check', run, join(t, 'doc.md')) === 1, 'run.py facts-check: a lost owner date fails')
+  writeFileSync(join(t, 'doc.md'), 'Ship by Dec 12; review Dec 20.')
+  ok(py(R, 'facts-check', run, join(t, 'doc.md')) === 1, 'run.py facts-check: an invented date fails even with the owner date kept')
+  writeFileSync(join(run, 'facts.json'), JSON.stringify([{ fact: 'keep the gif', keep: true, source: 'ask' }]))
+  writeFileSync(join(t, 'doc.md'), 'A page with no dates.')
+  ok(py(R, 'facts-check', run, join(t, 'doc.md')) === 1, 'run.py facts-check: a missing must-keep fact fails')
+  ok(py(R, 'spend', run, '0.6', '--what', 'a', '--estimate') === 0 && py(R, 'spend', run, '0.6', '--what', 'a') === 0, 'run.py spend: inside the cap passes')
+  ok(py(R, 'spend', run, '0.6', '--what', 'b', '--estimate') === 1, 'run.py spend: an estimate past the cap exits 1')
+  ok(py(R, 'spend', run, '0.6', '--what', 'b') === 1 && readFileSync(join(run, 'spend.jsonl'), 'utf8').includes('"b"'), 'run.py spend: a real spend past the cap is still logged, and exits 1')
+  const nocap = join(t, 'nocap'); py(R, 'init', nocap, '--template', 'art', '--ask', 'x')
+  ok(py(R, 'spend', nocap, '5', '--what', 'x', '--estimate') === 1 && py(R, 'spend', nocap, '5', '--what', 'x') === 1, 'run.py spend: no cap means any paid step exits 1')
   ok(py(R, 'call', run, 'Kept the gif', '--why', 'owner said so', '--undo', 'remove it') === 0, 'run.py call')
   const fin = obj => { writeFileSync(join(t, 'r.json'), JSON.stringify(obj)); return py(R, 'finish', run, '--result', join(t, 'r.json')) }
   ok(fin({ status: 'PASS', findings: [{ status: 'fixed', severity: 'high' }], calls: ['a'] }) === 0, 'run.py finish: a clean PASS')
@@ -76,6 +88,11 @@ ok(helpers < 20 * 1024, `helpers run.py + steer.py + core.js are ${(helpers / 10
   ok(fin({ status: 'PASS_WITH_RESIDUALS', findings: [{ status: 'lost' }] }) === 1, 'run.py finish: an unknown finding status fails the accounting')
   ok(fin({ status: 'PASS', findings: [], calls: ['a', 'b', 'c', 'd'] }) === 1, 'run.py finish: more than 3 calls fails')
   ok(fin({ status: 'NEEDS_OWNER', findings: [] }) === 1, 'run.py finish: only PASS, PASS_WITH_RESIDUALS, BLOCKED are states')
+  ok(fin({ status: 'PASS', findings: [{ status: 'deferred', severity: 'high' }] }) === 1, 'run.py finish: PASS with a deferred high must fail')
+  py(S, run, 'one more note')
+  ok(fin({ status: 'PASS', findings: [] }) === 1, 'run.py finish: PASS with an unapplied owner note must fail')
+  writeFileSync(join(run, 'run.json'), JSON.stringify({ started_at: '2026-12-09T10:00:00' }))
+  ok(fin({ status: 'PASS_WITH_RESIDUALS', findings: [] }) === 0, 'run.py finish: a start time with no zone does not crash')
   rmSync(t, { recursive: true, force: true })
 }
 
@@ -114,6 +131,9 @@ for (const f of files) {
   ok(adds(r), `${f}: findings do not add up`)
   ok(calls.length <= 20, `${f}: ${calls.length} agents on a clean run, want at most 20`)
   ok(calls.every(c => !/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(c.prompt)), `${f}: a prompt carries a timestamp (breaks resume)`)
+  ok(calls.every(c => c.prompt.includes('steer.md first')), `${f}: every step reads steer.md at its start`)
+  const rep = await run(f, { report: { summary: 'x', preview: [], calls: [], open_notes: ['note 1 not applied'] } })
+  ok(f === 'small.js' || (rep.result.status === 'PASS_WITH_RESIDUALS' && adds(rep.result)), `${f}: an open owner note at report time is a residual, not a PASS`)
   const again = await runTemplate(src[f], { args: { ...ARGS }, agent: () => { throw new Error('resume must not call a live agent') }, journal: calls.map(c => ({ h: c.h, result: c.result })) })
   ok(again.calls.every(c => c.cached) && again.result.status === r.status, `${f}: resume with the same args must reuse every step`)
 }
@@ -133,6 +153,7 @@ for (const f of files) {
   const once = await run('build.js', { scout: (p, o, n) => (o.label === 'scout' ? null : 'scouted') })
   ok(once.calls.some(c => c.label === 'scout:retry') && once.result.status === 'PASS', `build.js: a null scout gets one retry and the run passes (${once.result.status})`)
   const twice = await run('build.js', { 'review:intent': null })
+  ok(twice.calls.filter(c => c.label.startsWith('review:intent')).length === 2, 'build.js: a null reviewer is retried exactly once')
   ok(twice.result.status === 'PASS_WITH_RESIDUALS' && twice.result.gaps.length === 1 && twice.calls.some(c => c.label === 'report'), `build.js: a reviewer that fails twice is a reported gap, and the run still reports (${twice.result.status}, gaps ${twice.result.gaps})`)
   const dead = await run('build.js', { build: null })
   ok(dead.result.status === 'BLOCKED' && dead.calls.some(c => c.label === 'report'), 'build.js: no deliverable is BLOCKED, and it still reports')
@@ -147,13 +168,30 @@ for (const f of files) {
   const ls = [...new Set(plain.calls.filter(c => c.label.startsWith('review:')).map(c => c.label.split(':')[1]))]
   ok(!ls.includes('security') && !ls.includes('money') && ls.length >= 2 && ls.length <= 4, `build.js: lenses ${ls} (want 2-4, no security or money without risk)`)
   ok(plain.calls.some(c => c.label === 'ship'), 'build.js: a non-strict change ships to the stop point')
+  const sec = await run('build.js', { intake: { brief: 'sign-in', lenses: ['code'], risk: { security: true, money: false, strict: false } } })
+  const sl = [...new Set(sec.calls.filter(c => c.label.startsWith('review:')).map(c => c.label.split(':')[1]))]
+  ok(sl.includes('security') && !sl.includes('money') && sl.length >= 2, `build.js: an auth ask gets the security lens (${sl})`)
+  const noIntake = await run('build.js', { intake: null }, { stopAt: 'live' })
+  ok(!noIntake.calls.some(c => c.label === 'ship') && noIntake.result.held.length > 0, 'build.js: with no intake the risk is unknown, so the merge is held')
+  const smallLive = await run('small.js', {}, { stopAt: 'live' })
+  ok(smallLive.result.held.some(h => /strict/.test(h)), 'small.js: merge or live needs risk.strict false in args')
+  const hot = await run('build.js', { intake: { brief: 'x', lenses: ['code', 'intent'], risk: { security: false, money: false, strict: false } }, 'review:code': { findings: [{ severity: 'high', title: 'bug', fix: 'x' }] } }, { stopAt: 'live' })
+  ok(!hot.calls.some(c => c.label === 'ship') && hot.result.held.some(h => /critical or high/.test(h)), 'build.js: open high findings at the cap hold the merge')
+  const one = await run('build.js', { intake: { brief: 'x', lenses: ['code', 'intent'], risk: { security: false, money: false, strict: false } }, 'review:code:r1': { findings: [{ severity: 'high', title: 'bug', fix: 'x' }] }, 'fix:r1': { fixed: ['code-r1-1'], refuted: [], deferred: [], summary: 'ok' } })
+  ok(one.calls.some(c => c.label === 'review:code:r2') && !one.calls.some(c => c.label === 'review:intent:r2') && one.result.status === 'PASS', 'build.js: round 2 re-checks only the lens that found something')
+  const prev = await run('build.js', { intake: { brief: 'x', lenses: ['code', 'intent'], risk: { security: false, money: false, strict: false } } }, { stopAt: 'preview' })
+  ok(prev.calls.find(c => c.label === 'build').prompt.includes('Open no PR'), 'build.js: stopAt preview opens no PR')
 }
 { // resume after a crash mid-run reuses the finished prefix; a steer note never changes a prompt
   const full = await run('ui.js')
   const cut = full.calls.slice(0, 6).map(c => ({ h: c.h, result: c.result }))
   const resumed = await runTemplate(src['ui.js'], { args: { ...ARGS }, agent: mock(), journal: cut })
   ok(resumed.calls.filter(c => c.cached).length === 6, `ui.js: resume after 6 finished steps should reuse all 6, reused ${resumed.calls.filter(c => c.cached).length}`)
-  ok(full.calls.every(c => c.prompt.includes('steer.md first')), 'ui.js: every step reads steer.md at its start')
+  const changed = await runTemplate(src['ui.js'], { args: { ...ARGS, directions: 1 }, agent: mock(), journal: full.calls.map(c => ({ h: c.h, result: c.result })) })
+  const firstLive = changed.calls.findIndex(c => !c.cached)
+  ok(firstLive >= 0 && changed.calls.slice(firstLive).every(c => !c.cached), 'ui.js: after the first changed prompt, no later step is reused')
+  const fixedLater = await run('ui.js', { 'review:intent:r1': { findings: [{ severity: 'high', title: 'flat', fix: 'x' }] }, 'review:intent:r2': { findings: [] }, 'fix:r1': { fixed: [], refuted: [], deferred: [], summary: 'skipped' }, 'fix:r2': { fixed: ['intent-r1-1'], refuted: [], deferred: [], summary: 'done' } })
+  ok(fixedLater.calls.some(c => c.label === 'review:intent:r3'), 'ui.js: a fix in the last fix round is re-checked by its lens')
 }
 { // copy: the judge gate loops and caps with residuals
   const c = await run('copy.js', { 'gate:': { score: 7, excitement: 6, far_better: false, fixes: ['flat opening'] } })

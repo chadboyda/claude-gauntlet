@@ -1,7 +1,7 @@
 export const meta = {
   name: 'gauntlet-ui',
-  description: 'UI or design ask: real context, 1 or 3 directions judged with the owner\'s own words, a final comp, an optional build, 2-4 lens review with a bounded fix loop, annotated preview',
-  whenToUse: 'A new screen, a redesign, a dashboard or any visible UI where taste matters',
+  description: 'UI or design: real context, 3 directions judged with the owner\'s words, a final comp, optional build, 2-4 lens review and fix loop, annotated preview',
+  whenToUse: 'A screen, a redesign, a dashboard: visible UI where taste matters',
   phases: [
     { title: 'Intake', detail: 'one agent reads the context, writes a short brief' },
     { title: 'Understand', detail: 'today\'s surface and exemplars' },
@@ -46,7 +46,7 @@ const FIND = OBJ({ findings: { type: 'array', items: OBJ({ severity: { type: 'st
 const FIXED = OBJ({ fixed: LIST, refuted: WHY, deferred: WHY, held: LIST, summary: STR }, ['fixed', 'refuted', 'deferred', 'summary'])
 const REPORT = OBJ({ summary: STR, preview: LIST, calls: LIST, facts_problems: LIST, open_notes: LIST }, ['summary', 'preview', 'calls'])
 const LEDGER = [], GAPS = [], HELD = []
-let AGENTS = 0, CTX = BASE, B = { brief: String(A.brief || ''), taste: [], exemplars: [], lenses: [], risk: {} }
+let AGENTS = 0, CTX = BASE, B = { brief: String(A.brief || ''), taste: [], exemplars: [], lenses: [], risk: A.risk || {} }
 
 async function step(label, prompt, o) {   // one retry, then go on and report the gap
   for (let i = 0; i < 2; i++) {
@@ -67,11 +67,11 @@ function setBrief(r) {
 }
 async function intake(extra) {
   const r = await step('intake', `INTAKE: only you read the big context: ${RUN}/ask.md, ${JSON.stringify(A.sources || [])}, CLAUDE.md and memory files.
-- Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs) so no done work is redone.
+- Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs); redo no done work.
 - Write ${RUN}/context.md (at most 10 KB, sourced excerpts) and ${RUN}/facts.json ([{fact, quote, source, keep: true}]: owner dates, numbers, names, promises, must-keep).
 - Settle open questions from the sources; log each (run.py call).
-- Return a brief (at most 800 chars: goal, object, decisions with short quotes, must-keep, done_when, repo, worktree), taste words verbatim (at most 4), exemplars, 2-4 lenses (security only for auth or user data; money only for payments, prices, refunds, payouts), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
-  setBrief(r || { brief: `${B.brief} (intake returned nothing; read ask.md yourself)` })
+- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
+  setBrief(r || { brief: `${B.brief} (no intake: read ask.md)` })
 }
 function lenses(dflt) {   // 2-4; security and money only when the ask touches them
   const r = B.risk || {}, pick = A.lenses || ((B.lenses || []).length ? B.lenses : dflt)
@@ -84,30 +84,35 @@ async function gate(what, keys, fixTask, one) {   // the cap ends with residuals
   let round = 1
   for (; round <= ROUNDS; round++) {
     const seen = LEDGER.map(f => `${f.id} ${f.status}: ${f.title}`), groups = one ? [keys] : keys.map(k => [k])
-    const got = await parallel(groups.map(g => () => step(`review:${g.join('+')}:r${round}`, `Review round ${round}. Lens: ${g.map(k => LENSES[k]).join(' ALSO ')}\nReview: ${what}\nAlready logged (raise again only if its fix did not work): ${JSON.stringify(seen)}\nChange nothing. Real, concrete findings only; empty when clean.`, { phase: 'Review', schema: FIND })))
+    const got = await parallel(groups.map(g => () => step(`review:${g.join('+')}:r${round}`, `Review round ${round}. Lens: ${g.map(k => LENSES[k]).join(' ALSO ')}\nReview: ${what}\nLogged (raise again only if its fix failed): ${JSON.stringify(seen)}\nChange nothing. Real, concrete findings only.`, { phase: 'Review', schema: FIND })))
     let n = 0
     got.forEach((r, i) => ((r && r.findings) || []).forEach(f => {
       const low = f.severity === 'low'
-      LEDGER.push({ id: `${groups[i].join('+')}-r${round}-${++n}`, round, ...f, status: low ? 'deferred' : 'open', why: low ? 'low: listed, not fixed' : '' })
+      LEDGER.push({ id: `${groups[i].join('+')}-r${round}-${++n}`, g: groups[i], ...f, status: low ? 'deferred' : 'open', why: low ? 'low: listed, not fixed' : '' })
     }))
     const open = LEDGER.filter(f => f.status === 'open')
-    keys = groups.filter((g, i) => ((got[i] || {}).findings || []).some(f => f.severity !== 'low')).flat()   // re-check lenses that found something
     log(`review r${round}: ${n} new, ${open.length} open medium+`)
     if (!open.length) break
     if (round === ROUNDS) { log(`fix cap: ${open.length} open go to the report as residuals`); break }
     const fx = await step(`fix:r${round}`, `${fixTask}\nFix each finding, refute it with evidence, or defer it (only out of scope or a hard stop). Run ${PY}/run.py facts-check ${RUN} <changed text files>. Put every id in fixed, refuted or deferred.\n${JSON.stringify(open)}`, { phase: 'Fix', schema: FIXED })
     const set = (ids, st) => (ids || []).forEach(x => { const f = open.find(y => y.id === String(x.id || x)); if (f) { f.status = st; f.why = x.why || '' } })
     if (fx) { set(fx.fixed, 'fixed'); set(fx.refuted, 'refuted'); set(fx.deferred, 'deferred') }
+    keys = [...new Set(LEDGER.filter(f => f.g && f.severity !== 'low' && f.status !== 'refuted').flatMap(f => f.g))]   // re-check lenses that found something
   }
   return Math.min(round, ROUNDS)
 }
 const ORDER = ['preview', 'pr', 'merge', 'live']
-function target() {   // strict risk stops at a merge-ready PR
+function target() {   // strict or unknown risk stops at a merge-ready PR
   const s = ORDER.includes(A.stopAt) ? A.stopAt : DEFAULTS.stopAt
-  if ((B.risk || {}).strict && ORDER.indexOf(s) > 1) { HELD.push(`merge and ship (strict risk; asked to go to ${s})`); log('strict risk: stopping at a merge-ready PR'); return 'pr' }
+  if ((B.risk || {}).strict !== false && ORDER.indexOf(s) > 1) { HELD.push(`merge and ship (strict or unknown risk; asked: ${s})`); return 'pr' }
   return s
 }
 const PRS = 'Push the branch, open a PR to the default branch, get CI green, answer every review thread'
+const ready = s => {   // open critical or high findings stop the ship at the PR
+  const hi = LEDGER.some(f => f.status === 'open' && SEV.indexOf(f.severity) < 2)
+  if (hi && ORDER.indexOf(s) > 1) HELD.push('merge and ship: open critical or high findings')
+  return hi ? 'pr' : s
+}
 const SHIP = s => ({ preview: 'Open no PR; leave the preview and screenshots ready.', pr: `${PRS}. Do not merge.`, merge: `${PRS}, then merge by the repo rules. Do not deploy.`,
   live: `${PRS}, merge, deploy by the repo docs, then check it live: load the real page or endpoint and quote what you saw. Deploy green is not done.` })[s]
 function result(deliverable, extra) {
@@ -115,14 +120,14 @@ function result(deliverable, extra) {
   return { status: !deliverable ? 'BLOCKED' : res.length || GAPS.length ? 'PASS_WITH_RESIDUALS' : 'PASS', residuals: res, held: HELD, gaps: GAPS, findings: LEDGER, agents: AGENTS, deliverable, ...extra }
 }
 async function finish(deliverable, task, rounds) {
-  const rep = await step('report', `REPORT. ${task || ''}\nFrom ${RUN}/calls.jsonl pick the 3 calls the owner most needs, plain words, no IDs: what, why (source), how to undo. Return the problems from ${PY}/steer.py open ${RUN} and ${PY}/run.py facts-check ${RUN} <deliverable text files>. Summary: at most 8 short lines. Deliverable: ${JSON.stringify(deliverable)}`, { phase: 'Report', schema: REPORT, effort: 'low' })
+  const rep = await step('report', `REPORT. ${task || ''}\nFrom ${RUN}/calls.jsonl pick the 3 calls the owner most needs (plain words, no IDs: what, why, how to undo). Return problems from ${PY}/steer.py open ${RUN} and ${PY}/run.py facts-check ${RUN} <text files>. Summary: 8 short lines max. Deliverable: ${JSON.stringify(deliverable)}`, { phase: 'Report', schema: REPORT, effort: 'low' })
   const r = rep || {}
-  ;[...(r.facts_problems || []), ...(r.open_notes || [])].forEach((t, i) => LEDGER.push({ id: `report-${i + 1}`, severity: 'high', title: String(t), fix: 'fix on a resume', status: 'open' }))
+  ;[...(r.facts_problems || []), ...(r.open_notes || [])].forEach((t, i) => LEDGER.push({ id: `report-${i + 1}`, severity: 'high', title: String(t), status: 'open' }))
   return result(deliverable, { summary: r.summary, preview: r.preview || [], calls: (r.calls || []).slice(0, 3), rounds })
 }
 // ---- gauntlet core v3 END ----
 
-const JUDGE = { type: 'object', properties: { winner: { type: 'integer' }, scores: { type: 'array', items: { type: 'object', properties: { direction: { type: 'integer' }, score: { type: 'number' }, why: STR }, required: ['direction', 'score', 'why'] } }, grafts: LIST }, required: ['winner', 'scores', 'grafts'] }
+const NUM = { type: 'number' }, JUDGE = OBJ({ winner: NUM, scores: { type: 'array', items: OBJ({ direction: NUM, score: NUM, why: STR }, ['direction', 'score', 'why']) }, grafts: LIST }, ['winner', 'scores', 'grafts'])
 phase('Intake')
 await intake(' Also return directions: 1 when the ask already names one concrete design (a revision with clear notes), else 3.')
 const to = target()
@@ -134,11 +139,11 @@ const [now, ex] = await parallel([
 ])
 
 phase('Directions')
-const n = Number(A.directions) || (B.directions === 1 ? 1 : 3)
+const n = Number(A.directions) === 1 || B.directions === 1 ? 1 : 3
 const DIRS = n === 1 ? ['the one design the brief describes'] : ['the most direct answer to the owner\'s words', 'calmer and denser, keeping today\'s visual language', 'bolder, with more personality, still on brand']
 const comps = await parallel(DIRS.map((d, i) => () => step(`direction:${i + 1}`, `Today: ${now}\nExemplars: ${ex}\nDirection ${i + 1}: ${d}. Use ${SK.intent} and ${SK.craft}. Make a high-fidelity static comp with the real styles, tokens, assets and copy (no blank canvas) at ${OUT}/direction-${i + 1}/index.html, phone and desktop; screenshot it. Return paths and a 3-line rationale.`, { phase: 'Directions' })))
 let votes = []
-if (n > 1) votes = await parallel(['the owner: use the taste words and exemplars in the brief, and quote the words you apply', 'the person doing the job in the brief, on a phone, in a hurry'].map((who, j) => () => step(`judge:${j + 1}`, `Judge the ${n} comps as ${who}. Read every screenshot. Score each 0-10, pick the winner, list ideas to graft.\n${JSON.stringify(comps)}`, { phase: 'Directions', schema: JUDGE })))
+if (n > 1) votes = await parallel(['the owner: use the taste words and exemplars in the brief, and quote the words you apply', 'the person doing the job, on a phone, in a hurry'].map((who, j) => () => step(`judge:${j + 1}`, `Judge the ${n} comps as ${who}. Read every screenshot. Score each 0-10, pick the winner, list ideas to graft.\n${JSON.stringify(comps)}`, { phase: 'Directions', schema: JUDGE })))
 const final = await step('final', `Make the final design${n > 1 ? ' from the winner plus the grafts' : ''}. ${n > 1 ? `Votes: ${JSON.stringify(votes)}\n` : ''}Comps: ${JSON.stringify(comps)}\nWrite ${OUT}/final/spec.md (at most 10 KB: components, states, exact copy, interactions, a11y) and ${OUT}/final/index.html with phone and desktop shots.`, { phase: 'Directions', schema: WORK })
 
 let what = `the final comp and spec in ${OUT}/final/ (render it; compare with ${OUT}/current/ and ${OUT}/exemplars/)`
@@ -153,5 +158,6 @@ if (final && to !== 'preview') {
 }
 const rounds = final ? await gate(what, lenses(['intent', 'taste', 'polish']), fixTask) : 0
 let shipped = null
-if (b && ORDER.indexOf(to) > 1) shipped = await step('ship', `${SHIP(to)} PR: ${JSON.stringify(b)}`, { phase: 'Report', schema: WORK })
-return await finish(final && { final, shipped }, `Make annotated before/after screenshots with numbered callouts burned in, into ${OUT}/report/: today vs the result on phone and desktop, plus each key state; at most 6 for the owner.`, rounds)
+const go = b ? ready(to) : to
+if (b && ORDER.indexOf(go) > 1) shipped = await step('ship', `${SHIP(go)} PR: ${JSON.stringify(b)}`, { phase: 'Report', schema: WORK })
+return await finish(final && { final, shipped }, `Make annotated before/after shots (numbered callouts burned in) in ${OUT}/report/: today vs result, phone and desktop, key states; 6 max.`, rounds)
