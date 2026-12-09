@@ -1,7 +1,7 @@
 ---
 name: gauntlet
 description: This skill should be used when the user asks to "run the gauntlet", "/gauntlet", "gauntlet this", "give it the full treatment", "judge it, fix it and ship it", or wants a design, copy, build, ship or art task done to the owner's bar with real context, a few judged options, a bounded review and fix loop and a short report.
-version: 0.5.0
+version: 0.6.0
 ---
 
 # Gauntlet
@@ -19,7 +19,7 @@ Small workflow templates, shaped like the hand-written runs that got first-look 
 | `copy.js` | emails, page copy, announcements | 12-18 | partner thank-you emails |
 | `art.js` | key art, share images, illustrations | 7-10 | a 12-up image sheet |
 
-Pick by the ask, not by a size flag. When in doubt between `small` and a bigger one, pick `small`: it is cheap to rerun bigger. Two tracks (design then build): run `ui.js` to a preview, then `build.js` with the approved comp named in the ask.
+Pick by the ask, not by a size flag. When in doubt between `small` and a bigger one, pick `small`: it is cheap to rerun bigger. A visible change is never only a copy change: every template runs the design step (`scripts/design.md`) for anything a person sees, and a reworked layout or hierarchy goes to `ui.js`. Two tracks (design then build): run `ui.js` to a preview, then `build.js` with the approved comp named in the ask.
 
 ## 2. Run it
 
@@ -54,6 +54,7 @@ Each is one line in the shared core (`scripts/core.js`, synced into every templa
 - Findings use an enum severity and add up: found = fixed + refuted + deferred + open. Lows are listed, not fixed.
 - A null or failed agent gets one retry, then the run goes on and reports the gap.
 - Mechanical steps (exemplar capture, the report) run at `effort: 'low'`. No default skeptic and no reruns to prove a skill ran.
+- Anything a person sees runs `scripts/design.md` as real Skill calls: intent context, the craft skill's own setup, `shape` before code, then `critique`, `audit` and `polish` last. The taste lens is critique plus audit. A run with no `skills` map logs that every role uses its stand-in.
 - Prompts never change per call, so a resume reuses every finished step; owner notes arrive through `steer.md`.
 
 ## 6. Setup

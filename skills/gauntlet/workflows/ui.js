@@ -20,6 +20,7 @@ const RUN = String(A.run || ''), OUT = String(A.out || `${RUN}/out`)
 const H = String(A.tools || '${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts'), PY = 'python3 H'
 const ROUNDS = Math.max(1, Math.min(4, Number(A.maxRounds) || DEFAULTS.rounds))
 const SK = { review: 'code-review', simplify: 'simplify', intent_evaluate: 'gauntlet:basic-intent-evaluate', ...Object.fromEntries('intent craft polish inclusion copy voice humanize diverge'.split(' ').map(k => [k, `gauntlet:basic-${k}`])), ...(A.skills || {}) }
+if (!A.skills) log('no skills map: roles use gauntlet:basic-* stand-ins')
 const BASE = `RUN ${RUN}. Ask: ${RUN}/ask.md. More: ${RUN}/context.md (read only what you need). H = ${H}.
 - Read ${RUN}/steer.md first if it exists: the owner's newest notes win. Apply those your step touches, then python3 H/steer.py ack ${RUN} <n> --label <step> --how "<what>". Reviewers: an unfollowed note is a high finding.
 - Decide, never ask: settle calls from the owner's written words or take the reversible pick. Log notable calls: python3 H/run.py call ${RUN} "<call>" --why "<source>" --undo "<how>".
@@ -28,7 +29,7 @@ const BASE = `RUN ${RUN}. Ask: ${RUN}/ask.md. More: ${RUN}/context.md (read only
 - Write under ${OUT}/<step>/ or the brief's worktree. Long commands: background plus Monitor. Read each PNG you make. Open nothing on the owner's screen.`
 const LENSES = {
   intent: `${SK.intent_evaluate}: does it do the job the ask names, in the owner's words? Check each must-keep item and done_when.`,
-  taste: `${SK.craft} critique, harsh, of the real render against the exemplars and the owner's taste words (quote the words each finding applies).`,
+  taste: `${SK.craft} critique then audit of the real render, harsh, against the exemplars and the owner's taste words (quote them). Nothing visible: no findings.`,
   polish: `${SK.polish} and ${SK.inclusion}: states, spacing, focus, keyboard, hit areas, motion, phone 390 and desktop 1440.`,
   code: `${SK.review} and ${SK.simplify} on the diff: real bugs, missing tests, silent failures, contract mismatches. High confidence only.`,
   correctness: 'Adversarial: try to make it give a wrong number, state or result; cross-check one number against the real source, read-only.',
@@ -36,12 +37,13 @@ const LENSES = {
   security: 'Security, privacy: auth, abuse, injection, data exposure, rate limits.',
   money: 'Money: totals, prices, refunds, payouts, rounding, double charges; check real records read-only.',
 }
+const DESIGN = `DESIGN (anything a person sees): follow H/design.md with intent = ${SK.intent}, craft = ${SK.craft}, each a Skill call with args; list them in skills.`
 const SEV = ['critical', 'high', 'medium', 'low'], STR = { type: 'string' }, BOOL = { type: 'boolean' }, LIST = { type: 'array', items: STR }
 const OBJ = (properties, required) => ({ type: 'object', properties, required })
 const WHY = { type: 'array', items: OBJ({ id: STR, why: STR }, ['id', 'why']) }
-const BRIEF_SCHEMA = OBJ({ brief: STR, taste: LIST, exemplars: LIST, lenses: { type: 'array', items: { type: 'string', enum: Object.keys(LENSES) } }, directions: { type: 'integer' },
+const BRIEF_SCHEMA = OBJ({ brief: STR, taste: LIST, exemplars: LIST, lenses: { type: 'array', items: { type: 'string', enum: Object.keys(LENSES) } }, directions: { type: 'integer' }, visible: BOOL,
   risk: OBJ({ security: BOOL, money: BOOL, strict: BOOL }, ['security', 'money', 'strict']) }, ['brief', 'lenses', 'risk'])
-const WORK = OBJ({ summary: STR, paths: LIST, pr: STR, held: LIST, calls: LIST }, ['summary', 'paths'])
+const WORK = OBJ({ summary: STR, paths: LIST, pr: STR, held: LIST, calls: LIST, skills: LIST }, ['summary', 'paths'])
 const FIND = OBJ({ findings: { type: 'array', items: OBJ({ severity: { type: 'string', enum: SEV }, title: STR, where: STR, fix: STR }, ['severity', 'title', 'fix']) } }, ['findings'])
 const FIXED = OBJ({ fixed: LIST, refuted: WHY, deferred: WHY, held: LIST, summary: STR }, ['fixed', 'refuted', 'deferred', 'summary'])
 const REPORT = OBJ({ summary: STR, preview: LIST, calls: LIST, facts_problems: LIST, open_notes: LIST }, ['summary', 'preview', 'calls'])
@@ -70,12 +72,12 @@ async function intake(extra) {
 - Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs); redo no done work.
 - Write ${RUN}/context.md (at most 10 KB, sourced excerpts) and ${RUN}/facts.json ([{fact, quote, source, keep: true}]: owner dates, numbers, names, promises, must-keep).
 - Settle open questions from the sources; log each (run.py call).
-- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
+- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, visible (anything a person sees changes), 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
   setBrief(r || { brief: `${B.brief} (no intake: read ask.md)` })
 }
 function lenses(dflt) {   // 2-4; security and money only when the ask touches them
   const r = B.risk || {}, pick = A.lenses || ((B.lenses || []).length ? B.lenses : dflt)
-  const ks = [...new Set([r.security && 'security', r.money && 'money', ...pick])].filter(k => LENSES[k] && (k !== 'security' || r.security) && (k !== 'money' || r.money))
+  const ks = [...new Set([r.security && 'security', r.money && 'money', B.visible && 'taste', ...pick])].filter(k => LENSES[k] && (k !== 'security' || r.security) && (k !== 'money' || r.money))
   dflt.forEach(k => { if (ks.length < 2 && !ks.includes(k)) ks.push(k) })
   if (ks.length > 4) log(`lenses capped at 4; dropped ${ks.slice(4).join(', ')}`)
   return ks.slice(0, 4)
@@ -135,17 +137,17 @@ const to = target()
 
 phase('Understand')
 const [now, ex] = await parallel([
-  () => step('current', `Capture today's surface with real data, every state (empty, loading, error, one, many), phone 390 and desktop 1440, in ${OUT}/current/. List problems and what must stay (visual language, liked parts).`, { phase: 'Understand' }),
+  () => step('current', `Capture today's surface with real data, every state (empty, loading, error, one, many), phone 390 and desktop 1440, in ${OUT}/current/. List problems and what must stay (visual language, liked parts). Do DESIGN steps 1-3; save what they print to ${OUT}/current/context.md. ${DESIGN}`, { phase: 'Understand' }),
   () => step('exemplars', `Screenshot 4-6 best-in-class examples in ${OUT}/exemplars/ (the brief's first, incl. the owner's best screens). Name the 5 patterns that make them great.`, { phase: 'Understand', effort: 'low' }),
 ])
 
 phase('Directions')
 const n = Number(A.directions) === 1 || B.directions === 1 ? 1 : 3
 const DIRS = n === 1 ? ['the one design the brief describes'] : ['the most direct answer to the owner\'s words', 'calmer and denser, keeping today\'s visual language', 'bolder, with more personality, still on brand']
-const comps = await parallel(DIRS.map((d, i) => () => step(`direction:${i + 1}`, `Today: ${now}\nExemplars: ${ex}\nDirection ${i + 1}: ${d}. Use ${SK.intent} and ${SK.craft}. Make a high-fidelity static comp with the real styles, tokens, assets and copy (no blank canvas) at ${OUT}/direction-${i + 1}/index.html, phone and desktop; screenshot it. Return paths and a 3-line rationale.`, { phase: 'Directions' })))
+const comps = await parallel(DIRS.map((d, i) => () => step(`direction:${i + 1}`, `Today: ${now}\nExemplars: ${ex}\nDirection ${i + 1}: ${d}. Read ${OUT}/current/context.md, then DESIGN steps 4-6 (shape first). ${DESIGN} Make a high-fidelity static comp with the real styles, tokens, assets and copy (no blank canvas) at ${OUT}/direction-${i + 1}/index.html, phone and desktop; screenshot it. Return paths and a 3-line rationale.`, { phase: 'Directions' })))
 let votes = []
 if (n > 1) votes = await parallel(['the owner: use the taste words and exemplars in the brief, and quote the words you apply', 'the person doing the job, on a phone, in a hurry'].map((who, j) => () => step(`judge:${j + 1}`, `Judge the ${n} comps as ${who}. Read every screenshot. Score each 0-10, pick the winner, list ideas to graft.\n${JSON.stringify(comps)}`, { phase: 'Directions', schema: JUDGE })))
-const final = await step('final', `Make the final design${n > 1 ? ' from the winner plus the grafts' : ''}. ${n > 1 ? `Votes: ${JSON.stringify(votes)}\n` : ''}Comps: ${JSON.stringify(comps)}\nWrite ${OUT}/final/spec.md (at most 10 KB: components, states, exact copy, interactions, a11y) and ${OUT}/final/index.html with phone and desktop shots.`, { phase: 'Directions', schema: WORK })
+const final = await step('final', `Make the final design${n > 1 ? ' from the winner plus the grafts' : ''}. ${n > 1 ? `Votes: ${JSON.stringify(votes)}\n` : ''}Comps: ${JSON.stringify(comps)}\nDo DESIGN step 7 on it. Write ${OUT}/final/spec.md (at most 10 KB: components, states, exact copy, interactions, a11y) and ${OUT}/final/index.html with phone and desktop shots.`, { phase: 'Directions', schema: WORK })
 
 let what = `the final comp and spec in ${OUT}/final/ (render it; compare with ${OUT}/current/ and ${OUT}/exemplars/)`
 let fixTask = `Fix the comp and spec in ${OUT}/final/, re-shoot phone and desktop, and read every PNG.`, b = null
