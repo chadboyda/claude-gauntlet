@@ -2,7 +2,7 @@
 // Check the gauntlet templates and helpers. Usage: node check-workflows.mjs [--sync]
 //   --sync   copy scripts/core.js into every template (at "// @@CORE@@" or over the old core block) first
 // Static: pure meta literal with phases; plain JS that parses as a Workflow body; no Date/Math.random; phase names match
-// meta; the core block equals scripts/core.js; 5-15 KB per template; helpers under 20 KB; no mid-run owner stops.
+// meta; the core block equals scripts/core.js; 5-16 KB per template (12 KB of it is the shared core); helpers under 20 KB; no mid-run owner stops.
 // Mock runs (run-local.mjs runtime, fake agents): small asks take 2-4 agents; a null agent gets one retry and never
 // aborts the run; the fix cap ends PASS_WITH_RESIDUALS; findings add up; resume reuses every step; strict risk holds
 // the merge; security and money lenses only when the ask touches them; at most 3 calls; helper self-tests pass.
@@ -45,7 +45,7 @@ for (const f of files) {
   for (const [fn, ps] of [['intake(', ['Intake']], ['gate(', ['Review', 'Fix']], ['finish(', ['Report']]]) if (body.includes(`await ${fn}`)) ps.forEach(p => ok(titles.has(p), `${f}: calls ${fn}) so meta.phases needs ${p}`))
   ok(!/Date\.now\(|Math\.random\(|new Date\(\s*\)/.test(s), `${f}: Date.now/Math.random/new Date() break resume`)
   ok(s.includes(CORE), `${f}: core block differs from scripts/core.js (run with --sync)`)
-  ok(kb >= 5 && kb <= 15, `${f}: ${kb.toFixed(1)} KB, want 5-15 KB`)
+  ok(kb >= 5 && kb <= 16, `${f}: ${kb.toFixed(1)} KB, want 5-16 KB`)
   ok(!/NEEDS_OWNER|AWAITING_|decision card|deadline|default applies/i.test(s), `${f}: no mid-run owner stops, cards or timers`)
   const wrapped = join(tmp, f.replace('.js', '.mjs'))
   writeFileSync(wrapped, `export default async function (agent, parallel, pipeline, phase, log, args, budget) {\n${s.replace(/^export const meta\s*=/m, 'const meta =')}\n}\n`)
@@ -141,7 +141,7 @@ for (const f of files) {
 { // small: 2 agents clean; 4 with one fix; a cap ends with residuals, never a dead stop
   const clean = await run('small.js')
   ok(clean.calls.length === 2, `small.js: clean run should take 2 agents, took ${clean.calls.length}`)
-  const fixed = await run('small.js', { 'review:': (p, o, n) => ({ findings: /r1$/.test(o.label) ? [{ severity: 'high', title: 'typo', fix: 'fix it' }] : [] }), 'fix:': () => ({ fixed: ['intent+copy-r1-1'], refuted: [], deferred: [], summary: 'fixed' }) })
+  const fixed = await run('small.js', { 'review:': (p, o, n) => ({ findings: /r1$/.test(o.label) ? [{ severity: 'high', title: 'typo', fix: 'fix it' }] : [] }), 'fix:': () => ({ fixed: ['intent+copy+taste-r1-1'], refuted: [], deferred: [], summary: 'fixed' }) })
   ok(fixed.calls.length === 4 && fixed.result.status === 'PASS' && fixed.result.findings[0].status === 'fixed', `small.js: one fix round should PASS in 4 agents (${fixed.calls.length}, ${fixed.result.status})`)
   const capped = await run('small.js', { 'review:': { findings: [{ severity: 'medium', title: 'still off', fix: 'x' }] }, 'fix:': { fixed: [], refuted: [], deferred: [], summary: 'no' } })
   ok(capped.result.status === 'PASS_WITH_RESIDUALS' && capped.result.residuals.length > 0 && adds(capped.result), `small.js: fix cap must end PASS_WITH_RESIDUALS with a list (${capped.result.status})`)
@@ -192,6 +192,21 @@ for (const f of files) {
   ok(firstLive >= 0 && changed.calls.slice(firstLive).every(c => !c.cached), 'ui.js: after the first changed prompt, no later step is reused')
   const fixedLater = await run('ui.js', { 'review:intent:r1': { findings: [{ severity: 'high', title: 'flat', fix: 'x' }] }, 'review:intent:r2': { findings: [] }, 'fix:r1': { fixed: [], refuted: [], deferred: [], summary: 'skipped' }, 'fix:r2': { fixed: ['intent-r1-1'], refuted: [], deferred: [], summary: 'done' } })
   ok(fixedLater.calls.some(c => c.label === 'review:intent:r3'), 'ui.js: a fix in the last fix round is re-checked by its lens')
+}
+{ // design: visible work runs the design skills' own process (design.md), not a skill name; a missing skills map is logged
+  const sk = { skills: { intent: 'intent:intent', craft: 'impeccable' } }
+  const d = readFileSync(join(here, 'design.md'), 'utf8')
+  ok(['context', 'shape', 'critique', 'audit', 'polish', 'organize', 'layout', 'typeset', 'distill'].every(w => d.includes(w)), 'design.md: names setup, shape before build, critique + audit, polish last')
+  const sm = (await run('small.js', {}, sk)).calls.find(c => c.label === 'do').prompt
+  ok(sm.includes('H/design.md') && sm.includes('craft = impeccable'), 'small.js: the do step runs the design step with the mapped craft skill')
+  ok((await run('small.js', {}, sk)).calls.some(c => c.label === 'review:intent+copy+taste:r1'), 'small.js: the one reviewer also carries the taste lens')
+  const u = (await run('ui.js', {}, sk)).calls
+  ok(u.find(c => c.label === 'current').prompt.includes('steps 1-3') && u.filter(c => c.label.startsWith('direction:')).every(c => c.prompt.includes('shape first')) && u.find(c => c.label === 'final').prompt.includes('step 7'), 'ui.js: setup in current, shape before each comp, critique/audit/polish on the final')
+  const vis = await run('build.js', { intake: { brief: 'x', lenses: ['code', 'intent'], visible: true, risk: { security: false, money: false, strict: false } } }, sk)
+  ok(vis.calls.some(c => c.label.startsWith('review:taste')) && vis.calls.find(c => c.label === 'build').prompt.includes('H/design.md'), 'build.js: a visible change gets the design step and the taste lens')
+  const logs = []
+  await runTemplate(src['small.js'], { args: { ...ARGS }, agent: mock(), onLog: m => logs.push(m) })
+  ok(logs.some(m => /no skills map/.test(m)), 'core: a run with no skills map logs that roles use the stand-ins')
 }
 { // copy: the judge gate loops and caps with residuals
   const c = await run('copy.js', { 'gate:': { score: 7, excitement: 6, far_better: false, fixes: ['flat opening'] } })

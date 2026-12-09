@@ -18,6 +18,7 @@ const RUN = String(A.run || ''), OUT = String(A.out || `${RUN}/out`)
 const H = String(A.tools || '${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts'), PY = 'python3 H'
 const ROUNDS = Math.max(1, Math.min(4, Number(A.maxRounds) || DEFAULTS.rounds))
 const SK = { review: 'code-review', simplify: 'simplify', intent_evaluate: 'gauntlet:basic-intent-evaluate', ...Object.fromEntries('intent craft polish inclusion copy voice humanize diverge'.split(' ').map(k => [k, `gauntlet:basic-${k}`])), ...(A.skills || {}) }
+if (!A.skills) log('no skills map: roles use gauntlet:basic-* stand-ins')
 const BASE = `RUN ${RUN}. Ask: ${RUN}/ask.md. More: ${RUN}/context.md (read only what you need). H = ${H}.
 - Read ${RUN}/steer.md first if it exists: the owner's newest notes win. Apply those your step touches, then python3 H/steer.py ack ${RUN} <n> --label <step> --how "<what>". Reviewers: an unfollowed note is a high finding.
 - Decide, never ask: settle calls from the owner's written words or take the reversible pick. Log notable calls: python3 H/run.py call ${RUN} "<call>" --why "<source>" --undo "<how>".
@@ -26,7 +27,7 @@ const BASE = `RUN ${RUN}. Ask: ${RUN}/ask.md. More: ${RUN}/context.md (read only
 - Write under ${OUT}/<step>/ or the brief's worktree. Long commands: background plus Monitor. Read each PNG you make. Open nothing on the owner's screen.`
 const LENSES = {
   intent: `${SK.intent_evaluate}: does it do the job the ask names, in the owner's words? Check each must-keep item and done_when.`,
-  taste: `${SK.craft} critique, harsh, of the real render against the exemplars and the owner's taste words (quote the words each finding applies).`,
+  taste: `${SK.craft} critique then audit of the real render, harsh, against the exemplars and the owner's taste words (quote them). Nothing visible: no findings.`,
   polish: `${SK.polish} and ${SK.inclusion}: states, spacing, focus, keyboard, hit areas, motion, phone 390 and desktop 1440.`,
   code: `${SK.review} and ${SK.simplify} on the diff: real bugs, missing tests, silent failures, contract mismatches. High confidence only.`,
   correctness: 'Adversarial: try to make it give a wrong number, state or result; cross-check one number against the real source, read-only.',
@@ -34,12 +35,13 @@ const LENSES = {
   security: 'Security, privacy: auth, abuse, injection, data exposure, rate limits.',
   money: 'Money: totals, prices, refunds, payouts, rounding, double charges; check real records read-only.',
 }
+const DESIGN = `DESIGN (anything a person sees): follow H/design.md with intent = ${SK.intent}, craft = ${SK.craft}, each a Skill call with args; list them in skills.`
 const SEV = ['critical', 'high', 'medium', 'low'], STR = { type: 'string' }, BOOL = { type: 'boolean' }, LIST = { type: 'array', items: STR }
 const OBJ = (properties, required) => ({ type: 'object', properties, required })
 const WHY = { type: 'array', items: OBJ({ id: STR, why: STR }, ['id', 'why']) }
-const BRIEF_SCHEMA = OBJ({ brief: STR, taste: LIST, exemplars: LIST, lenses: { type: 'array', items: { type: 'string', enum: Object.keys(LENSES) } }, directions: { type: 'integer' },
+const BRIEF_SCHEMA = OBJ({ brief: STR, taste: LIST, exemplars: LIST, lenses: { type: 'array', items: { type: 'string', enum: Object.keys(LENSES) } }, directions: { type: 'integer' }, visible: BOOL,
   risk: OBJ({ security: BOOL, money: BOOL, strict: BOOL }, ['security', 'money', 'strict']) }, ['brief', 'lenses', 'risk'])
-const WORK = OBJ({ summary: STR, paths: LIST, pr: STR, held: LIST, calls: LIST }, ['summary', 'paths'])
+const WORK = OBJ({ summary: STR, paths: LIST, pr: STR, held: LIST, calls: LIST, skills: LIST }, ['summary', 'paths'])
 const FIND = OBJ({ findings: { type: 'array', items: OBJ({ severity: { type: 'string', enum: SEV }, title: STR, where: STR, fix: STR }, ['severity', 'title', 'fix']) } }, ['findings'])
 const FIXED = OBJ({ fixed: LIST, refuted: WHY, deferred: WHY, held: LIST, summary: STR }, ['fixed', 'refuted', 'deferred', 'summary'])
 const REPORT = OBJ({ summary: STR, preview: LIST, calls: LIST, facts_problems: LIST, open_notes: LIST }, ['summary', 'preview', 'calls'])
@@ -68,12 +70,12 @@ async function intake(extra) {
 - Name the object (surface, repo, reader) and the decision it serves. Find what exists (PRs, branches, past runs); redo no done work.
 - Write ${RUN}/context.md (at most 10 KB, sourced excerpts) and ${RUN}/facts.json ([{fact, quote, source, keep: true}]: owner dates, numbers, names, promises, must-keep).
 - Settle open questions from the sources; log each (run.py call).
-- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
+- Return a brief (800 chars max: goal, object, decisions with quotes, must-keep, done_when, repo, worktree), taste words verbatim (4 max), exemplars, visible (anything a person sees changes), 2-4 lenses (security: auth or user data only; money: payments, prices, refunds, payouts only), and risk (strict: checkout, payments, pricing, refunds, auth, customer sends, prod writes${(A.strictAreas || []).length ? ', ' + A.strictAreas.join(', ') : ''}).${extra || ''}`, { phase: 'Intake', schema: BRIEF_SCHEMA })
   setBrief(r || { brief: `${B.brief} (no intake: read ask.md)` })
 }
 function lenses(dflt) {   // 2-4; security and money only when the ask touches them
   const r = B.risk || {}, pick = A.lenses || ((B.lenses || []).length ? B.lenses : dflt)
-  const ks = [...new Set([r.security && 'security', r.money && 'money', ...pick])].filter(k => LENSES[k] && (k !== 'security' || r.security) && (k !== 'money' || r.money))
+  const ks = [...new Set([r.security && 'security', r.money && 'money', B.visible && 'taste', ...pick])].filter(k => LENSES[k] && (k !== 'security' || r.security) && (k !== 'money' || r.money))
   dflt.forEach(k => { if (ks.length < 2 && !ks.includes(k)) ks.push(k) })
   if (ks.length > 4) log(`lenses capped at 4; dropped ${ks.slice(4).join(', ')}`)
   return ks.slice(0, 4)

@@ -93,7 +93,7 @@ reuses every finished step. Without the Workflow tool, `scripts/run-local.mjs` r
   one retry per failed agent, the bounded fix loop, the stop point and the owned ship step with a live check.
 
 `node skills/gauntlet/scripts/check-workflows.mjs [--sync]` checks every template (pure meta, parses, no resume-breaking
-calls, phases declared, same core, 5-15 KB) and runs each one under a mock runtime: small asks take 2-4 agents, a
+calls, phases declared, same core, 5-16 KB) and runs each one under a mock runtime: small asks take 2-4 agents, a
 failed agent gets one retry and never aborts the run, the fix cap ends with residuals, findings add up, a resume reuses
 every finished step, strict risk holds the merge, and security and money lenses run only when the ask touches them.
 
