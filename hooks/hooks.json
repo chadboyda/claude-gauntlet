@@ -1,5 +1,5 @@
 {
-  "description": "One-time hint after install: run /gauntlet setup when there is no gauntlet profile yet",
+  "description": "gauntlet: a setup hint after install; a Stop check that keeps the owner's session on finished or stalled runs until someone acts on them; an opt-in brief check that UI briefs run the design skills",
   "hooks": {
     "SessionStart": [
       {
@@ -8,6 +8,29 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/setup.py\" nudge",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/session_hooks.py\" stop",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task|Workflow",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/skills/gauntlet/scripts/session_hooks.py\" brief",
             "timeout": 10
           }
         ]

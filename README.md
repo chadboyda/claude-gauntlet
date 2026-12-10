@@ -92,6 +92,22 @@ reuses every finished step. Without the Workflow tool, `scripts/run-local.mjs` r
 - `scripts/core.js`: the shared prompt (about 1.4 KB plus an 800-character brief), the lens catalog, typed findings,
   one retry per failed agent, the bounded fix loop, the stop point and the owned ship step with a live check.
 
+## Session hooks
+
+`scripts/session_hooks.py` (wired in `hooks/hooks.json`; tests: `test_session_hooks.py`):
+
+- **Stop:** the owner's session may not end a turn while a run under `paths.runs_root` is open. Open means finished
+  (`outcome.json` or `result.json`) with no `ACTED`, or stalled (no outcome, nothing written for `hooks.stalled_hours`).
+  It blocks again while the open set does not change, up to `hooks.stop_max_blocks` turns in a row, then lets go until
+  the next prompt. `session_hooks.py acted <run> --by <who> --where <PR or page URL | superseded:<run> |
+  waiting:<person> | abandoned:<why>>` closes a run. `session_hooks.py open` lists what it would name.
+- **Brief (opt-in, `hooks.design_brief: true`):** an Agent or Workflow brief that changes something a person sees must
+  name the profile's design skills (`skills.intent` context and organize/wireframe, `skills.intent_evaluate`,
+  `skills.craft` with a command); an email brief needs only `skills.email`. `design-skip: <why>` skips it.
+- Both step aside for subagents, for workflow steps (`run-local.mjs` sets `CLAUDE_WORKFLOW_STEP=1` and
+  `GAUNTLET_RUN_DIR` on every `claude -p` step) and, for Stop, when todo-watch's `run_watch` config already watches
+  the runs folder. `GAUNTLET_STOP_HOOK=off` turns the Stop check off for one shell.
+
 `node skills/gauntlet/scripts/check-workflows.mjs [--sync]` checks every template (pure meta, parses, no resume-breaking
 calls, phases declared, same core, 5-16 KB) and runs each one under a mock runtime: small asks take 2-4 agents, a
 failed agent gets one retry and never aborts the run, the fix cap ends with residuals, findings add up, a resume reuses

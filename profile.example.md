@@ -86,6 +86,14 @@ paths:
   screenshots_root: "<folder for screenshots, one subfolder per topic>"
   approved_mocks: "<folder for approved mock sources>"
 
+hooks:                                 # session hooks (scripts/session_hooks.py)
+  stop: true                           # keep the owner's session on finished or stalled runs until someone acts
+  stop_max_blocks: 3                   # forced turns in a row while the open runs do not change
+  stop_cwds: []                        # only sessions under these folders; empty: every session
+  max_age_days: 3                      # older runs are history
+  stalled_hours: 6                     # no outcome and nothing written this long: stalled
+  design_brief: false                  # true: UI briefs to agents must name the design skills above
+
 tracker:
   name: "<task tracker>"
   register: "<how to create a task with done_when>"
