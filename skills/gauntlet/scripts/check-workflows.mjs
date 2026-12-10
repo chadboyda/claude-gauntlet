@@ -230,5 +230,9 @@ for (const f of files) {
   const c = await run('copy.js', { 'gate:': { score: 7, excitement: 6, far_better: false, fixes: ['flat opening'] } })
   ok(c.result.status === 'PASS_WITH_RESIDUALS' && c.calls.filter(x => x.label.startsWith('revise')).length === 2 && adds(c.result), `copy.js: the gate revises up to the cap, then reports residuals (${c.result.status})`)
 }
+{ // session hooks (Stop on open runs, UI brief check): their stdin fixtures
+  try { execFileSync('python3', [join(here, 'test_session_hooks.py')], { stdio: 'pipe' }); ok(true, 'session_hooks.py: stdin fixtures pass') }
+  catch (e) { ok(false, `session_hooks.py: ${String(e.stderr).split('\n').slice(-6).join(' ')}`) }
+}
 console.log(failed ? `${failed} check(s) failed` : `all checks passed (${files.length} templates, helpers ${(helpers / 1024).toFixed(1)} KB)`)
 process.exit(failed ? 1 : 0)

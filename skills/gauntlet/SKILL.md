@@ -1,7 +1,7 @@
 ---
 name: gauntlet
 description: This skill should be used when the user asks to "run the gauntlet", "/gauntlet", "gauntlet this", "give it the full treatment", "judge it, fix it and ship it", or wants a design, copy, build, ship or art task done to the owner's bar with real context, a few judged options, a bounded review and fix loop and a short report.
-version: 0.6.0
+version: 0.7.0
 ---
 
 # Gauntlet
@@ -31,7 +31,7 @@ Pick by the ask, not by a size flag. When in doubt between `small` and a bigger 
 3. **Start:** the Workflow tool (load it with ToolSearch `select:Workflow` if deferred) with `scriptPath: "$W/<t>.js"` and the args. Typing `/gauntlet` is the opt-in. At most 4 gauntlet runs at once (profile `concurrency.workflows`, default 4). No Workflow tool: `node $S/run-local.mjs $W/<t>.js --args <run>/args.json --journal <run>/journal.jsonl --out <run>/result.json` runs each step as a headless `claude -p`.
 4. **While it runs:** an owner note goes in with `python3 $S/steer.py <run> "<their words, verbatim>"`. The next agent step reads it. Never message workflow agents, never edit the template, never restart a run to add a note.
 5. **Crash, kill or usage limit:** relaunch with the same `scriptPath`, the same args and `resumeFromRunId`. Finished steps come back from cache.
-6. **Finish:** save the result to `<run>/result.json`, then `python3 $S/run.py finish <run> --result <run>/result.json --wf <runId>`. It writes `outcome.json` with the state, the finding counts, elapsed time, tokens and spend, and exits 1 when the report does not add up; fix that before reporting.
+6. **Finish:** save the result to `<run>/result.json`, then `python3 $S/run.py finish <run> --result <run>/result.json --wf <runId>`. It writes `outcome.json` with the state, the finding counts, elapsed time, tokens and spend, and exits 1 when the report does not add up; fix that before reporting. The run stays open (the Stop hook names it) until `python3 $S/session_hooks.py acted <run> --by <who> --where <PR, page URL, superseded:<run>, waiting:<person> or abandoned:<why>>` records who took it.
 
 ## 3. What a run decides, and where it stops
 

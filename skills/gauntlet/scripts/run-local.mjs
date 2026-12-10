@@ -43,13 +43,16 @@ export async function runTemplate(src, { args, agent, conc = 4, journal = [], on
   return { result, calls }
 }
 
-function claude(prompt, opts, { model, cwd, log }) {
+function claude(prompt, opts, { model, cwd, log, runDir }) {
   const a = ['-p', '--output-format', 'json', '--permission-mode', 'auto', '--append-system-prompt', 'You are one step of a workflow. Your final message is the return value: return data, not a letter.']
   if (opts.schema) a.push('--json-schema', JSON.stringify(opts.schema))
   if (opts.effort) a.push('--effort', opts.effort)
   if (opts.model || model) a.push('--model', opts.model || model)
   return new Promise(res => {
-    const p = spawn('claude', a, { cwd, stdio: ['pipe', 'pipe', 'ignore'] })
+    // The env marker tells session hooks (gauntlet's Stop and brief checks, guardrails' wait rules) that this is a
+    // workflow step, not the owner's session: a step must never be told to ship another run or to wait in the background.
+    const env = { ...process.env, CLAUDE_WORKFLOW_STEP: '1', ...(runDir ? { GAUNTLET_RUN_DIR: runDir } : {}) }
+    const p = spawn('claude', a, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] })
     let out = ''
     p.stdout.on('data', d => { out += d })
     p.on('error', e => { log(`${opts.label}: cannot start claude: ${e.message}`); res(null) })
@@ -75,9 +78,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const done = journal.filter(Boolean)   // written after every call, so a crash keeps every finished step
   const fresh = []
   const t0 = performance.now()
+  const args = JSON.parse(readFileSync(opt('--args'), 'utf8'))
   const { result, calls } = await runTemplate(readFileSync(argv[0], 'utf8'), {
-    args: JSON.parse(readFileSync(opt('--args'), 'utf8')), conc: Number(opt('--conc')) || 4, journal,
-    agent: (p, o) => claude(p, o, { model: opt('--model'), cwd: opt('--cwd') || process.cwd(), log: m => console.error(`[log] ${m}`) }),
+    args, conc: Number(opt('--conc')) || 4, journal,
+    agent: (p, o) => claude(p, o, { model: opt('--model'), cwd: opt('--cwd') || process.cwd(), runDir: typeof args.run === 'string' ? args.run : undefined, log: m => console.error(`[log] ${m}`) }),
     onLog: m => console.error(`[log] ${m}`),
     onCall: c => {
       if (jpath && !c.cached && c.result != null) { done.push({ i: c.i, label: c.label, h: c.h, result: c.result, usage: c.usage }); writeFileSync(jpath, done.map(r => JSON.stringify(r)).join('\n') + '\n') }
