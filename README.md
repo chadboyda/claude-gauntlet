@@ -98,8 +98,8 @@ reuses every finished step. Without the Workflow tool, `scripts/run-local.mjs` r
 
 - **Stop:** the owner's session may not end a turn while a run under `paths.runs_root` is open. Open means finished
   (`outcome.json` or `result.json`) with no `ACTED`, or stalled (no outcome, nothing written for `hooks.stalled_hours`).
-  It blocks again while the open set does not change, up to `hooks.stop_max_blocks` turns in a row, then lets go until
-  the next prompt. `session_hooks.py acted <run> --by <who> --where <PR or page URL | superseded:<run> |
+  It blocks again while the open set does not change, up to `hooks.stop_max_blocks` turns in a row (and 3x that
+  while the set keeps changing), then lets go until the next prompt. If its count cannot be saved, it does not block. `session_hooks.py acted <run> --by <who> --where <PR or page URL | superseded:<run> |
   waiting:<person> | abandoned:<why>>` closes a run. `session_hooks.py open` lists what it would name.
 - **Brief (opt-in, `hooks.design_brief: true`):** an Agent or Workflow brief that changes something a person sees must
   name the profile's design skills (`skills.intent` context and organize/wireframe, `skills.intent_evaluate`,

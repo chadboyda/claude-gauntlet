@@ -51,6 +51,8 @@ def settings(prof):
     out = dict(DEFAULTS)
     out.update({k: v for k, v in hooks.items() if k in DEFAULTS and v is not None})
     paths = prof.get("paths") if isinstance(prof.get("paths"), dict) else {}
+    if isinstance(out["stop_cwds"], str):
+        out["stop_cwds"] = [out["stop_cwds"]]
     out["runs_root"] = Path(os.path.expanduser(str(paths.get("runs_root") or "~/gauntlet-runs")))
     return out
 
@@ -139,7 +141,8 @@ def _state_file():
 
 
 def _count(sid, sig, chained):
-    """How many times in a row this session was blocked on the same open set, this one included."""
+    """(blocks in a row on this same open set, blocks in a row on any set), this one included.
+    None when the count cannot be saved: a count that never grows must never keep blocking."""
     f = _state_file()
     try:
         seen = json.loads(f.read_text())
@@ -148,17 +151,18 @@ def _count(sid, sig, chained):
         seen = {}
     prev = seen.get(sid) or {}
     n = prev.get("n", 0) + 1 if chained and prev.get("sig") == sig else 1
+    total = prev.get("total", 0) + 1 if chained else 1
     cutoff = time.time() - 7 * 86400
     seen = {k: v for k, v in seen.items() if isinstance(v, dict) and v.get("at", 0) > cutoff}
-    seen[sid] = {"sig": sig, "n": n, "at": time.time()}
+    seen[sid] = {"sig": sig, "n": n, "total": total, "at": time.time()}
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_suffix(".tmp")
+        tmp = f.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(seen))
         tmp.replace(f)
     except OSError:
-        pass
-    return n
+        return None
+    return n, total
 
 
 def stop(data, cfg):
@@ -173,9 +177,15 @@ def stop(data, cfg):
     if not runs:
         return None
     sig = hashlib.sha1("|".join(f"{r['name']}:{r['state']}" for r in runs).encode()).hexdigest()[:12]
-    n = _count(str(data.get("session_id") or "?"), sig, bool(data.get("stop_hook_active")))
-    if n > int(cfg["stop_max_blocks"]):
-        return None  # the same open set after several forced turns: stop pushing, the next prompt resets it
+    if not data.get("session_id"):
+        return None  # no session to count against: never block without a cap
+    counted = _count(str(data["session_id"]), sig, bool(data.get("stop_hook_active")))
+    if counted is None:
+        return None  # the count could not be saved, so the cap could not hold: fail open
+    n, total = counted
+    cap = int(cfg["stop_max_blocks"])
+    if n > cap or total > cap * 3:
+        return None  # several forced turns on one open set, or many while it keeps changing: the next prompt resets it
     here = Path(__file__).resolve()
     lines = [f"- {r['name']}: {r['state']} ({r['detail']})" for r in runs[:8]]
     more = f"\n- and {len(runs) - 8} more" if len(runs) > 8 else ""

@@ -112,6 +112,35 @@ class StopHook(Base):
         (b / "ACTED").write_text("me -> https://example.test/pr/1\n")
         self.assertIn("(1 of 3)", self.blocked(p))
 
+    def test_unsaveable_count_fails_open(self):
+        # a count that cannot be written never grows, so it must not block at all
+        self.make_run("r", {"outcome.json": {"status": "PASS"}}, age_h=1)
+        bad = Path(self.env["GAUNTLET_STATE_DIR"])
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_text("not a folder")
+        self.assertIsNone(self.blocked({"session_id": "s", "stop_hook_active": True}))
+
+    def test_changing_open_set_still_hits_the_hard_cap(self):
+        p = {"session_id": "s3", "stop_hook_active": True}
+        self.make_run("r", {"outcome.json": {"status": "PASS"}}, age_h=1)
+        self.blocked(dict(p, stop_hook_active=False))
+        got = []
+        for i in range(12):  # a new run lands before every forced turn
+            self.make_run(f"r{i}", {"outcome.json": {"status": "PASS"}}, age_h=1)
+            got.append(self.blocked(p))
+        self.assertIsNone(got[-1])
+        self.assertLessEqual(sum(r is not None for r in got), 8)
+
+    def test_missing_session_id_never_blocks(self):
+        self.make_run("r", {"outcome.json": {"status": "PASS"}}, age_h=1)
+        self.assertIsNone(self.blocked({"cwd": "/x"}))
+
+    def test_stop_cwds_as_a_string(self):
+        self.prof.write_text(self.prof.read_text().replace("hooks:\n", "hooks:\n  stop_cwds: \"/only/here\"\n"))
+        self.make_run("r", {"outcome.json": {"status": "PASS"}}, age_h=1)
+        self.assertIsNone(self.blocked({"session_id": "s", "cwd": "/elsewhere"}))
+        self.assertIsNotNone(self.blocked({"session_id": "s", "cwd": "/only/here/repo"}))
+
     def test_todo_watch_run_watch_takes_over(self):
         self.make_run("r", {"outcome.json": {"status": "PASS"}}, age_h=1)
         tw = Path(self.env["TODO_WATCH_HOME"])
