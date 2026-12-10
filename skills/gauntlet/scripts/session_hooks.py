@@ -93,7 +93,7 @@ def newest_mtime(run):
 
 def state_of(run, now, cfg):
     """(state, detail) for one run folder: state is 'finished' or 'stalled' when open, else None."""
-    if not any((run / f).exists() for f in START) or (run / "ACTED").exists():
+    if (run / "ACTED").exists() or not any((run / f).exists() for f in START):
         return None, ""
     age_h = (now - newest_mtime(run)) / 3600
     if age_h > float(cfg["max_age_days"]) * 24:
